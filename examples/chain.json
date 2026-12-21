@@ -1,0 +1,14 @@
+{
+  "nftables": [
+    {"chain": {"family": "inet", "table": "guardiao", "name": "input", "policy": "accept"}},
+    {"rule": {
+      "family": "inet", "table": "guardiao", "chain": "input", "comment": "bloqueia-ping",
+      "expr": [
+        {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "saddr"}}, "right": "192.0.2.10"}},
+        {"match": {"op": "==", "left": {"meta": {"key": "l4proto"}}, "right": "icmp"}},
+        {"counter": {"packets": 3, "bytes": 252}},
+        {"drop": null}
+      ]
+    }}
+  ]
+}
