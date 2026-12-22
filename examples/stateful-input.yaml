@@ -1,0 +1,23 @@
+# Laboratório com endereços estáticos. Revise interfaces e serviços antes de aplicar.
+version: 1
+scope: input
+policy: drop
+rules:
+  - {id: loopback, action: accept, iif: lo}
+  - {id: invalid, action: drop, state: invalid}
+  - {id: established, action: accept, state: established}
+  - {id: related, action: accept, state: related}
+
+  # Erros ICMPv6 e descoberta da MTU do caminho.
+  - {id: unreachable, action: accept, proto: icmpv6, icmpv6_type: 1}
+  - {id: packet-too-big, action: accept, proto: icmpv6, icmpv6_type: 2}
+  - {id: time-exceeded, action: accept, proto: icmpv6, icmpv6_type: 3}
+  - {id: parameter-problem, action: accept, proto: icmpv6, icmpv6_type: 4}
+  # Descoberta de vizinhos no enlace local.
+  - {id: nd-solicit, action: accept, proto: icmpv6, icmpv6_type: 135}
+  - {id: nd-advert, action: accept, proto: icmpv6, icmpv6_type: 136}
+
+  # Somente novas conexões para os serviços do ensaio.
+  - {id: ssh-admin, action: accept, iif: lan0, src: 192.0.2.10, state: new, proto: tcp, dport: 2222}
+  - {id: new-tcp, action: accept, iif: lan0, state: new, proto: tcp, dport: 8080}
+  - {id: new-udp, action: accept, iif: lan0, state: new, proto: udp, dport: 5353}

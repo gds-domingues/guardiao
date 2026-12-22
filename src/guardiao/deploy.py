@@ -72,7 +72,7 @@ def _disarm(folder: Path) -> None:
 
 
 def _prepare(root: Path, state: dict, rules: list[Rule], peer: dict,
-             scope: str = "input") -> tuple[Path, str]:
+             scope: str = "input", default: str = "accept") -> tuple[Path, str]:
     before, handle = recovery.inspect_table(scope)
     if before:
         approved = state["approved"]
@@ -81,7 +81,7 @@ def _prepare(root: Path, state: dict, rules: list[Rule], peer: dict,
     change = uuid.uuid4().hex
     folder = root / change
     folder.mkdir(mode=0o700)
-    candidate = nft.render(rules, transaction=change, scope=scope)
+    candidate = nft.render(rules, transaction=change, scope=scope, default=default)
     proposal = recovery.replace_table(handle, candidate, scope)
     table = recovery.target(scope)[:2]
     counters = recovery.run(recovery.NFT, "-j", "list", "table", *table) if before else "null\n"
@@ -106,7 +106,7 @@ def _prepare(root: Path, state: dict, rules: list[Rule], peer: dict,
 
 
 def apply(rules: list[Rule], *, admin_ip: str, ssh_port: int, iif: str,
-          timeout: int, console_ready: bool, scope: str = "input") -> str:
+          timeout: int, console_ready: bool, scope: str = "input", default: str = "accept") -> str:
     if not console_ready:
         raise ValueError("confirme o acesso a um console alternativo com --console-ready")
     if not 10 <= timeout <= 900:
@@ -118,8 +118,9 @@ def apply(rules: list[Rule], *, admin_ip: str, ssh_port: int, iif: str,
         connection, _ = verified_session()
         # SSH termina no próprio host. As cadeias forward não decidem sua entrada.
         local_rules = rules if scope == "input" else []
-        peer = preflight(local_rules, admin_ip=admin_ip, ssh_port=ssh_port, iif=iif, connection=connection)
-        folder, proposal = _prepare(root, state, rules, peer, scope)
+        peer = preflight(local_rules, admin_ip=admin_ip, ssh_port=ssh_port, iif=iif, connection=connection,
+                         default=default if scope == "input" else "accept")
+        folder, proposal = _prepare(root, state, rules, peer, scope, default)
         change = folder.name
         meta = recovery.read_json(folder / "meta.json")
         meta["deadline"] = time.monotonic() + timeout

@@ -3,7 +3,7 @@
 from ipaddress import IPv4Address, IPv6Address, ip_address
 
 from . import recovery
-from .policy import PROTOCOLS, Rule, validate_iif, validate_mac
+from .policy import ICMPV6_TYPES, PROTOCOLS, STATES, Rule, validate_iif, validate_mac
 
 
 def _host(value: str, field: str) -> IPv4Address | IPv6Address:
@@ -18,9 +18,17 @@ def _host(value: str, field: str) -> IPv4Address | IPv6Address:
 def explain(
     rules: list[Rule], *, src: str, dst: str, proto: str, dport: int | None = None,
     iif: str | None = None, oif: str | None = None, mac: str | None = None, scope: str = "input",
+    default: str = "accept", state: str | None = None, icmpv6_type: int | None = None,
 ) -> str:
     """Percorrer as regras habilitadas até a primeira decisão ou incerteza."""
     target = recovery.target(scope)
+    if default not in ("accept", "drop"):
+        raise ValueError("política padrão inválida")
+    if state is not None and state not in STATES:
+        raise ValueError("estado inválido em --state")
+    if icmpv6_type is not None:
+        if proto != "icmpv6" or type(icmpv6_type) is not int or icmpv6_type not in ICMPV6_TYPES:
+            raise ValueError("--icmpv6-type exige um tipo conhecido e --proto icmpv6")
     source = _host(src, "--src")
     destination = _host(dst, "--dst")
     if source.version != destination.version:
@@ -52,6 +60,9 @@ def explain(
     for rule in rules:
         if not rule.enabled:
             continue
+        if rule.ether_type == "arp":
+            lines.append(f"{rule.id} — quadro ARP não corresponde ao pacote IP")
+            continue
         reasons = []
         missing = []
         for key, address, network in (("src", source, rule.src), ("dst", destination, rule.dst)):
@@ -59,6 +70,7 @@ def explain(
                 reasons.append(f"{key} {address} fora de {network}")
         for key, actual, expected in (
             ("proto", proto, rule.proto), ("dport", dport, rule.dport),
+            ("state", state, rule.state), ("icmpv6-type", icmpv6_type, rule.icmpv6_type),
             ("iif", iif, rule.iif), ("oif", oif, rule.oif), ("mac", mac, rule.mac),
         ):
             if expected is None:
@@ -77,5 +89,6 @@ def explain(
             lines.append(f"Decisão prevista — {rule.action} (regra {rule.id})")
             break
     else:
-        lines.append("Decisão prevista — accept (política padrão)")
+        reason = "política padrão, regra policy-drop" if default == "drop" else "política padrão"
+        lines.append(f"Decisão prevista — {default} ({reason})")
     return "\n".join(lines)

@@ -3,7 +3,7 @@
 from difflib import unified_diff
 from uuid import UUID
 
-from .policy import Rule
+from .policy import Rule, validate_default
 from .recovery import target
 
 
@@ -17,12 +17,18 @@ def match(rule: Rule, *, scope: str = "input") -> str:
         parts.append(f'oifname "{rule.oif}"')
     if rule.mac:
         parts.append(f"ether saddr {rule.mac}")
+    if rule.ether_type:
+        parts.append(f"ether type {rule.ether_type}")
     for key, net in (("saddr", rule.src), ("daddr", rule.dst)):
         if net is not None:
             family = "ip" if net.version == 4 else "ip6"
             address = net.network_address if net.prefixlen == net.max_prefixlen else net
             parts.append(f"{family} {key} {address}")
-    if rule.dport is not None:
+    if rule.state:
+        parts.append(f"ct state {rule.state}")
+    if rule.icmpv6_type is not None:
+        parts.append(f"icmpv6 type {rule.icmpv6_type}")
+    elif rule.dport is not None:
         parts.append(f"{rule.proto} dport {rule.dport}")
     elif rule.proto:
         if rule.proto in ("icmp", "icmpv6") and not (rule.src or rule.dst):
@@ -35,14 +41,14 @@ def match(rule: Rule, *, scope: str = "input") -> str:
     return " ".join(parts)
 
 
-def chain(scope: str = "input") -> str:
-    return f"type filter hook {target(scope)[2]} priority 0; policy accept;"
+def chain(scope: str = "input", *, default: str = "accept") -> str:
+    return f"type filter hook {target(scope)[2]} priority 0; policy {validate_default(default)};"
 
 
 CHAIN = chain()
 
 
-def instructions(rules: list[Rule], *, scope: str = "input") -> list[str]:
+def instructions(rules: list[Rule], *, scope: str = "input", default: str = "accept") -> list[str]:
     """Uma linha por regra física, incluindo os logs antes dos descartes."""
     target(scope)
     prefix = "guardiao:" if scope == "input" else f"guardiao:{scope}:"
@@ -55,26 +61,32 @@ def instructions(rules: list[Rule], *, scope: str = "input") -> list[str]:
             # O limite só controla o registro. O descarte ocorre mesmo sem log.
             lines.append(f'{start} limit rate 5/second burst 10 packets log prefix "{prefix}{rule.id} "')
         lines.append(f'{start} counter {rule.action} comment "{rule.id}"')
+    if validate_default(default) == "drop":
+        # Manter o descarte visível mesmo quando nenhuma regra do YAML casar.
+        lines.append(f'limit rate 5/second burst 10 packets log prefix "{prefix}policy-drop "')
+        lines.append('counter drop comment "policy-drop"')
     return lines
 
 
-def render(rules: list[Rule], *, transaction: str | None = None, scope: str = "input") -> str:
+def render(rules: list[Rule], *, transaction: str | None = None, scope: str = "input",
+           default: str = "accept") -> str:
     # create falha se já existir uma tabela com o mesmo nome.
     marker = f' {{ comment "guardiao:{UUID(transaction).hex}"; }}' if transaction else ""
     family, table, hook = target(scope)
     name = f"{family} {table} {hook}"
     lines = [
         f"create table {family} {table}" + marker,
-        f"add chain {name} {{ {chain(scope)} }}",
+        f"add chain {name} {{ {chain(scope, default=default)} }}",
     ]
-    lines.extend(f"add rule {name} {line}" for line in instructions(rules, scope=scope))
+    lines.extend(f"add rule {name} {line}" for line in instructions(rules, scope=scope, default=default))
     return "\n".join(lines) + "\n"
 
 
-def changes(before: list[Rule], after: list[Rule], *, scope: str = "input") -> str:
+def changes(before: list[Rule], after: list[Rule], *, scope: str = "input",
+            old_default: str = "accept", default: str = "accept") -> str:
     return "".join(unified_diff(
-        render(before, scope=scope).splitlines(keepends=True),
-        render(after, scope=scope).splitlines(keepends=True),
+        render(before, scope=scope, default=old_default).splitlines(keepends=True),
+        render(after, scope=scope, default=default).splitlines(keepends=True),
         fromfile="anterior.nft",
         tofile="proposto.nft",
     ))

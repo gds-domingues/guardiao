@@ -76,10 +76,27 @@ O kernel do WSL 2 utilizado, Linux 6.18.58.1, estava sem `CONFIG_NF_TABLES_BRIDG
 
 As capturas de [bridge](../examples/bridge-chain.json) e [roteamento](../examples/routed-chain.json) foram exportadas antes do tráfego. Durante os ensaios, os três contadores de descarte registraram pacotes em cada topologia. Após a reversão, o ping e as tentativas TCP antes bloqueadas voltaram a alcançar o destino.
 
+## Rastreamento de conexões
+
+**v0.6.0 implementada.** Os [perfis restritivos](conntrack.md) distinguem conexões novas, estabelecidas e relacionadas nos três escopos. Os arquivos anteriores continuam com `policy: accept` quando omitem a política padrão.
+
+A suíte de Python passou nos 93 testes no Ubuntu 24.04 do WSL 2. O laboratório de entrada, o roteamento IPv4 e IPv6 e a aplicação por OpenSSH passaram no mesmo ambiente. O kernel usado no WSL não oferecia as opções `CONFIG_NF_TABLES_BRIDGE` e `CONFIG_NF_CONNTRACK_BRIDGE`. Os testes completos da ponte usaram Ubuntu 24.04 com Linux 6.8.0-155, nftables 1.0.9 e systemd 255 em QEMU/KVM dentro do WSL.
+
+| Teste | Evidência |
+| --- | --- |
+| Troca da política com TCP ativo | O cliente continuou a trocar dados em TCP 8081. Outra tentativa na mesma porta expirou e o contador `policy-drop` avançou. A reversão voltou a permitir novas conexões. |
+| Retorno e estado relacionado | O eco TCP 8080 e UDP 5353 funcionou em IPv4 e IPv6. Uma porta UDP fechada produziu um erro ICMP e o contador `related` avançou. |
+| Tráfego de controle | O teste conferiu o contador de loopback no host, a descoberta de vizinhos IPv6 no host e na ponte e ARP na ponte. |
+| SSH e recuperação | A aplicação recusou duas políticas incompletas, uma sem acesso `new` e outra sem `established`. A segunda sessão confirmou a política válida. A recuperação manual e por prazo preservou as tabelas independentes. |
+| Cinco inicializações da VM | Com aprovações de teste preparadas no disco descartável, os três perfis foram recuperados. A pendência da ponte foi descartada após reiniciar. No quarto boot, uma colisão intencional afetou apenas a ponte. No quinto, todas as cadeias voltaram a corresponder aos exemplos. |
+
+Os testes de inicialização conferem o conteúdo das políticas. O estado das conexões não persiste ao reiniciar o kernel.
+
 ## Próximas versões sugeridas
 
 | Versão | Objetivo | Critério para concluir |
 | --- | --- | --- |
-| **0.6** | Rastreamento de conexões com conntrack e perfis restritivos | Diferenciar conexões novas, estabelecidas e relacionadas. Validar loopback, retorno TCP/UDP, mensagens necessárias de ICMPv6 e administração por nova sessão SSH. |
+| **0.7** | Painel local de monitoramento | Mostrar regras, contadores, eventos e divergências por escopo. Permitir explorar capturas sem acesso administrativo. |
+| **0.8** | Alertas de atividade incomum | Configurar limites por regra, testar a agregação com eventos sintéticos e evitar alertas duplicados. |
 
-A próxima etapa deve testar conexões novas e existentes nos três escopos, mantendo a recuperação independente e os controles de acesso local.
+A proposta inicial para o painel é operar em modo de leitura e manter a aplicação e a confirmação de mudanças na CLI.

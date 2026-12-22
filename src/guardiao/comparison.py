@@ -6,9 +6,13 @@ from difflib import unified_diff
 from ipaddress import ip_network
 
 from . import nft, recovery
-from .policy import Rule, validate_iif, validate_mac
+from .policy import ICMPV6_TYPES, STATES, Rule, validate_iif, validate_mac
 
 PROTOCOLS = {"1": "icmp", "6": "tcp", "17": "udp", "ipv6-icmp": "58", "icmpv6": "58"}
+# Valores individuais da máscara ct_state no nftables. Combinações ficam fora do modelo.
+CT_STATES = {1: "invalid", 2: "established", 4: "related", 8: "new", 64: "untracked"}
+ICMPV6_NAMES = {name: number for number, name in ICMPV6_TYPES.items()}
+ICMPV6_NAMES.update({"mld-listener-reduction": 132, "mld-listener-done": 132})
 
 
 def read_live(scope: str = "input") -> str:
@@ -39,9 +43,16 @@ def _address(protocol: str, value) -> str:
 
 
 def _condition(match: dict) -> str:
-    if set(match) != {"op", "left", "right"} or match["op"] != "==":
+    if set(match) != {"op", "left", "right"}:
         raise ValueError
     left, right = match["left"], match["right"]
+    if left == {"ct": {"key": "state"}} and match["op"] in ("in", "=="):
+        state = CT_STATES.get(right) if type(right) is int else right
+        if isinstance(state, str) and state in STATES:
+            return f"ct state {state}"
+        raise ValueError
+    if match["op"] != "==":
+        raise ValueError
     for field in ("iifname", "oifname"):
         if left == {"meta": {"key": field}}:
             return f'{field} "{validate_iif(right)}"'
@@ -60,9 +71,13 @@ def _condition(match: dict) -> str:
         if proto == "ether" and field == "saddr":
             return f"ether saddr {validate_mac(right)}"
         if proto == "ether" and field == "type":
-            family = {"2048": "ip", "34525": "ip6"}.get(str(right), right)
-            if family in ("ip", "ip6"):
+            family = {"2048": "ip", "2054": "arp", "34525": "ip6"}.get(str(right), right)
+            if family in ("ip", "arp", "ip6"):
                 return f"ether type {family}"
+        if proto == "icmpv6" and field == "type":
+            number = ICMPV6_NAMES.get(right) if isinstance(right, str) else right
+            if type(number) is int and number in ICMPV6_TYPES:
+                return f"icmpv6 type {number}"
         if proto in ("tcp", "udp") and field == "dport" and type(right) is int:
             return f"{proto} dport {right}"
     raise ValueError
@@ -157,12 +172,12 @@ def _canonical(line: str) -> str:
                 .replace("ether type ip6 meta l4proto 58", "meta l4proto 58"))
 
 
-def compare(rules: list[Rule], data: str, *, scope: str = "input") -> str:
+def compare(rules: list[Rule], data: str, *, scope: str = "input", default: str = "accept") -> str:
     try:
         active = _active(json.loads(data, object_pairs_hook=_unique_object), scope)
     except json.JSONDecodeError as exc:
         raise ValueError(f"JSON inválido na linha {exc.lineno}, coluna {exc.colno}") from exc
-    planned = [nft.chain(scope), *nft.instructions(rules, scope=scope)]
+    planned = [nft.chain(scope, default=default), *nft.instructions(rules, scope=scope, default=default)]
     return "\n".join(unified_diff(
         [_canonical(line) for line in active],
         [_canonical(line) for line in planned],

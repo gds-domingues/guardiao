@@ -8,6 +8,20 @@ from .recovery import target
 
 Network = IPv4Network | IPv6Network
 PROTOCOLS = ("tcp", "udp", "icmp", "icmpv6")
+STATES = ("new", "established", "related", "invalid", "untracked")
+ICMPV6_TYPES = {
+    1: "destination-unreachable", 2: "packet-too-big", 3: "time-exceeded", 4: "parameter-problem",
+    128: "echo-request", 129: "echo-reply", 130: "mld-listener-query", 131: "mld-listener-report",
+    132: "mld-listener-done", 133: "nd-router-solicit", 134: "nd-router-advert",
+    135: "nd-neighbor-solicit", 136: "nd-neighbor-advert", 137: "nd-redirect",
+    143: "mld2-listener-report",
+}
+
+
+def validate_default(value: str) -> str:
+    if value not in ("accept", "drop"):
+        raise ValueError("policy deve ser accept ou drop")
+    return value
 
 
 @dataclass(frozen=True)
@@ -22,10 +36,13 @@ class Rule:
     iif: str | None = None
     mac: str | None = None
     oif: str | None = None
+    state: str | None = None
+    icmpv6_type: int | None = None
+    ether_type: str | None = None
 
     def covers(self, other: "Rule") -> bool:
         """Toda combinação de campos de other já casa com esta regra?"""
-        for name in ("iif", "oif", "mac", "proto", "dport"):
+        for name in ("iif", "oif", "mac", "proto", "dport", "state", "icmpv6_type", "ether_type"):
             value = getattr(self, name)
             if value is not None and value != getattr(other, name):
                 return False
@@ -70,7 +87,7 @@ def parse_rule(raw: dict, *, scope: str = "input") -> Rule:
         raise ValueError(f"campo desconhecido ({', '.join(sorted(unknown))})")
     data = raw.copy()
     for key, value in data.items():
-        if key not in ("enabled", "dport") and not isinstance(value, str):
+        if key not in ("enabled", "dport", "icmpv6_type") and not isinstance(value, str):
             raise ValueError(f"{key} deve ser texto")
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", data.get("id", "")):
         raise ValueError("id inválido, use até 32 caracteres e comece por a-z")
@@ -78,12 +95,23 @@ def parse_rule(raw: dict, *, scope: str = "input") -> Rule:
         raise ValueError("action deve ser accept ou drop")
     if type(data.get("enabled", True)) is not bool:
         raise ValueError("enabled deve ser true ou false")
-    if not set(data).intersection({"src", "dst", "proto", "mac", "iif", "oif"}):
+    if not set(data).intersection({"src", "dst", "proto", "mac", "iif", "oif", "state", "ether_type"}):
         raise ValueError("defina ao menos um filtro")
 
     proto = data.get("proto")
     if proto is not None and proto not in PROTOCOLS:
         raise ValueError("proto deve ser tcp, udp, icmp ou icmpv6")
+    if "state" in data and data["state"] not in STATES:
+        raise ValueError("state deve ser new, established, related, invalid ou untracked")
+    if "icmpv6_type" in data:
+        kind = data["icmpv6_type"]
+        if proto != "icmpv6" or type(kind) is not int or kind not in ICMPV6_TYPES:
+            raise ValueError("icmpv6_type exige proto icmpv6 e um tipo ICMPv6 suportado")
+    if "ether_type" in data:
+        if scope != "bridge" or data["ether_type"] != "arp":
+            raise ValueError("ether_type aceita apenas arp no escopo bridge")
+        if set(data).intersection({"src", "dst", "proto", "state", "dport"}):
+            raise ValueError("ARP não admite filtros IP, de transporte ou conntrack")
     if "dport" in data:
         port = data["dport"]
         if proto not in ("tcp", "udp") or type(port) is not int or not 1 <= port <= 65535:
@@ -114,8 +142,9 @@ def parse_rule(raw: dict, *, scope: str = "input") -> Rule:
 
 
 def validate(document: dict) -> list[Rule]:
-    if not isinstance(document, dict) or set(document) - {"scope"} != {"version", "rules"}:
-        raise ValueError("informe version, rules e opcionalmente scope")
+    if not isinstance(document, dict) or set(document) - {"scope", "policy"} != {"version", "rules"}:
+        raise ValueError("informe version, rules e opcionalmente scope e policy")
+    default = validate_default(document.get("policy", "accept"))
     scope = document.get("scope", "input")
     target(scope)
     if type(document["version"]) is not int or document["version"] != 1:
@@ -128,6 +157,8 @@ def validate(document: dict) -> list[Rule]:
             rule = parse_rule(raw, scope=scope)
         except ValueError as exc:
             raise ValueError(f"regra {index} — {exc}") from exc
+        if default == "drop" and rule.id == "policy-drop":
+            raise ValueError("policy-drop é reservado para o descarte padrão")
         for previous in rules:
             if previous.id == rule.id:
                 raise ValueError(f"id repetido ({rule.id})")

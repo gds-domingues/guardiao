@@ -12,10 +12,13 @@ _DECISION = re.compile(
     r'(?:iifname "(?P<iif>[a-zA-Z0-9_.-]+)" )?'
     r'(?:oifname "(?P<oif>[a-zA-Z0-9_.-]+)" )?'
     r"(?:ether saddr (?P<mac>[0-9a-f:]+) )?"
+    r"(?:ether type (?P<ether_type>arp) )?"
     r"(?:ip6? saddr (?P<src>[0-9a-f:./]+) )?"
     r"(?:ip6? daddr (?P<dst>[0-9a-f:./]+) )?"
+    r"(?:ct state (?P<state>[a-z]+) )?"
     r"(?:meta nfproto ipv[46] |ether type ip6? )?"
     r"(?:(?:meta l4proto (?P<proto>tcp|udp|icmp|58) )|"
+    r"(?:icmpv6 type (?P<icmpv6_type>[0-9]+) )|"
     r"(?:(?P<transport>tcp|udp) dport (?P<dport>[0-9]+) ))?"
     r'counter (?P<action>accept|drop) comment "(?P<id>[a-z0-9_-]+)"'
 )
@@ -23,20 +26,30 @@ _DECISION = re.compile(
 
 def rebuild(candidate: str, change: str, scope: str = "input") -> str:
     prefix = "add rule " + " ".join(recovery.target(scope)) + " "
+    default = "drop" if "policy drop;" in candidate else "accept"
     rows = []
     for line in candidate.splitlines():
-        match = _DECISION.fullmatch(line.removeprefix(prefix))
+        if not line.startswith(prefix):
+            continue
+        body = line.removeprefix(prefix)
+        # O gerador reproduz a regra final. A igualdade integral é verificada abaixo.
+        if default == "drop" and body == 'counter drop comment "policy-drop"':
+            continue
+        match = _DECISION.fullmatch(body)
         if not match:
             continue
         row = {k: v for k, v in match.groupdict().items() if v is not None}
         if "dport" in row:
             row["dport"] = int(row["dport"])
             row["proto"] = row.pop("transport")
+        if "icmpv6_type" in row:
+            row["icmpv6_type"] = int(row["icmpv6_type"])
+            row["proto"] = "icmpv6"
         if row.get("proto") == "58":
             row["proto"] = "icmpv6"
         rows.append(row)
-    rules = policy.validate({"version": 1, "scope": scope, "rules": rows})
-    script = nft.render(rules, transaction=change, scope=scope)
+    rules = policy.validate({"version": 1, "scope": scope, "policy": default, "rules": rows})
+    script = nft.render(rules, transaction=change, scope=scope, default=default)
     if script != candidate:
         raise ValueError("plano aprovado inválido ou incompatível com esta versão")
     return script

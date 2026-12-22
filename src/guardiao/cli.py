@@ -7,13 +7,14 @@ from pathlib import Path
 
 from . import boot, comparison, deploy, history, nft, readings, recovery, storage
 from .explain import explain
-from .policy import PROTOCOLS
+from .policy import PROTOCOLS, STATES
 
 
 def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(prog="guardiao", description="Firewall de laboratório")
     cli.add_argument("--version", action="version", version="Guardião " + version("guardiao-lab"))
     commands = cli.add_subparsers(dest="command", required=True)
+
     def scoped(name: str, help_text: str):
         cmd = commands.add_parser(name, help=help_text)
         cmd.add_argument("--scope", choices=tuple(recovery.TARGETS), default="input",
@@ -51,6 +52,7 @@ def parser() -> argparse.ArgumentParser:
     for name, help_text in (
         ("validate", "verificar a política e a ordem das regras"),
         ("list", "listar regras do YAML na ordem de avaliação"),
+        ("set-policy", "alterar a política padrão no YAML"),
         ("add", "cadastrar uma regra no fim da lista"),
         ("enable", "habilitar uma regra no YAML"),
         ("disable", "desabilitar uma regra no YAML"),
@@ -61,16 +63,21 @@ def parser() -> argparse.ArgumentParser:
     ):
         cmd = commands.add_parser(name, help=help_text)
         cmd.add_argument("file", type=Path, metavar="ARQUIVO")
+        if name == "set-policy":
+            cmd.add_argument("policy", choices=("accept", "drop"))
         if name in ("add", "enable", "disable", "remove"):
             cmd.add_argument("id", metavar="ID")
         if name == "add":
             cmd.add_argument("action", choices=("accept", "drop"))
+            cmd.add_argument("--ether-type", choices=("arp",), help="exceção ARP na ponte")
         if name in ("add", "explain"):
             packet = name == "explain"
             kind = "IP" if packet else "IP ou rede"
             cmd.add_argument("--src", required=packet, help=f"{kind} de origem")
             cmd.add_argument("--dst", required=packet, help=f"{kind} de destino")
             cmd.add_argument("--proto", required=packet, choices=PROTOCOLS)
+            cmd.add_argument("--state", choices=STATES, help="estado de conexão do conntrack")
+            cmd.add_argument("--icmpv6-type", type=int, help="tipo ICMPv6 numérico")
             cmd.add_argument("--dport", type=int, help="porta de destino TCP ou UDP")
             cmd.add_argument("--iif", help="interface de entrada")
             cmd.add_argument("--oif", help="interface de saída no encaminhamento")
@@ -86,8 +93,12 @@ def parser() -> argparse.ArgumentParser:
 
 
 def edit(doc: dict, args: argparse.Namespace) -> None:
+    if args.command == "set-policy":
+        doc["policy"] = args.policy
+        return
     if args.command == "add":
-        keys = ("id", "action", "src", "dst", "proto", "dport", "iif", "oif", "mac")
+        keys = ("id", "action", "src", "dst", "proto", "dport", "iif", "oif", "mac",
+                "state", "icmpv6_type", "ether_type")
         doc["rules"].append({k: vars(args)[k] for k in keys if vars(args)[k] is not None})
         return
     for rule in doc["rules"]:
@@ -130,18 +141,20 @@ def main(argv=None) -> int:
             return 0
         doc, rules = storage.load(args.file)
         scope = doc.get("scope", "input")
+        default = doc.get("policy", "accept")
         name = " ".join(recovery.target(scope))
         if args.command == "apply":
             change = deploy.apply(rules, admin_ip=args.admin_ip, ssh_port=args.ssh_port,
                                   iif=args.iif, timeout=args.timeout, console_ready=args.console_ready,
-                                  scope=scope)
+                                  scope=scope, default=default)
             print(change)
             option = "" if scope == "input" else f" --scope {scope}"
             print(f"Abra outra conexão SSH e execute guardiao confirm {change}{option} "
                   f"antes da reversão em {args.timeout} s.", file=sys.stderr)
         elif args.command == "explain":
             print(explain(rules, src=args.src, dst=args.dst, proto=args.proto,
-                          dport=args.dport, iif=args.iif, oif=args.oif, mac=args.mac, scope=scope))
+                          dport=args.dport, iif=args.iif, oif=args.oif, mac=args.mac, scope=scope,
+                          state=args.state, icmpv6_type=args.icmpv6_type, default=default))
         elif args.command == "compare":
             if args.live:
                 data = comparison.read_live(scope)
@@ -151,15 +164,16 @@ def main(argv=None) -> int:
                 raise ValueError("forneça um arquivo JSON, use um pipe ou informe --live")
             else:
                 data = sys.stdin.read()
-            diff = comparison.compare(rules, data, scope=scope)
+            diff = comparison.compare(rules, data, scope=scope, default=default)
             if diff:
                 print(diff)
                 return 1
             print(f"A cadeia {name} corresponde ao plano.")
         elif args.command == "validate":
-            print(f"OK — {sum(r.enabled for r in rules)} de {len(rules)} regras habilitadas no YAML. Cadeia {name}.")
+            print(f"OK — {sum(r.enabled for r in rules)} de {len(rules)} regras habilitadas no YAML. "
+                  f"Cadeia {name}. Política padrão {default}.")
         elif args.command == "list":
-            print(f"Cadeia — {name}")
+            print(f"Cadeia — {name}. Política padrão {default}.")
             print("ESTADO\tID\tAÇÃO\tFILTRO")
             for rule in rules:
                 state = "on" if rule.enabled else "off"
@@ -169,9 +183,10 @@ def main(argv=None) -> int:
                 old_doc, before = storage.load(args.against)
                 if old_doc.get("scope", "input") != scope:
                     raise ValueError("compare planos do mesmo escopo")
-                print(nft.changes(before, rules, scope=scope), end="")
+                print(nft.changes(before, rules, scope=scope, old_default=old_doc.get("policy", "accept"),
+                                  default=default), end="")
             else:
-                print(nft.render(rules, scope=scope), end="")
+                print(nft.render(rules, scope=scope, default=default), end="")
         else:
             edit(doc, args)
             storage.save(args.file, doc)

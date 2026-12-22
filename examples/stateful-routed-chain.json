@@ -1,0 +1,18 @@
+{
+  "nftables": [
+    {"metainfo":{"version":"1.0.9","release_name":"Old Doc Yak #3","json_schema_version":1}},
+    {"chain":{"family":"inet","table":"guardiao_route","name":"forward","handle":1,"type":"filter","hook":"forward","prio":0,"policy":"drop"}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":2,"expr":[{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":"invalid"}},{"limit":{"rate":5,"burst":10,"per":"second"}},{"log":{"prefix":"guardiao:routed:invalid "}}]}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":3,"comment":"invalid","expr":[{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":"invalid"}},{"counter":{"packets":0,"bytes":0}},{"drop":null}]}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":4,"comment":"established","expr":[{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":"established"}},{"counter":{"packets":0,"bytes":0}},{"accept":null}]}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":5,"comment":"related","expr":[{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":"related"}},{"counter":{"packets":0,"bytes":0}},{"accept":null}]}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":6,"comment":"unreachable","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"icmpv6","field":"type"}},"right":"destination-unreachable"}},{"counter":{"packets":0,"bytes":0}},{"accept":null}]}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":7,"comment":"packet-too-big","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"icmpv6","field":"type"}},"right":"packet-too-big"}},{"counter":{"packets":0,"bytes":0}},{"accept":null}]}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":8,"comment":"time-exceeded","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"icmpv6","field":"type"}},"right":"time-exceeded"}},{"counter":{"packets":0,"bytes":0}},{"accept":null}]}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":9,"comment":"parameter-problem","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"icmpv6","field":"type"}},"right":"parameter-problem"}},{"counter":{"packets":0,"bytes":0}},{"accept":null}]}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":10,"comment":"new-tcp","expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lan0"}},{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":"lan1"}},{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":"new"}},{"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":8080}},{"counter":{"packets":0,"bytes":0}},{"accept":null}]}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":11,"comment":"new-udp","expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lan0"}},{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":"lan1"}},{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":"new"}},{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":5353}},{"counter":{"packets":0,"bytes":0}},{"accept":null}]}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":12,"expr":[{"limit":{"rate":5,"burst":10,"per":"second"}},{"log":{"prefix":"guardiao:routed:policy-drop "}}]}},
+    {"rule":{"family":"inet","table":"guardiao_route","chain":"forward","handle":13,"comment":"policy-drop","expr":[{"counter":{"packets":0,"bytes":0}},{"drop":null}]}}
+  ]
+}

@@ -148,6 +148,29 @@ server_exec "$cli" prune --keep 1 --execute
 server_exec "$cli" compare examples/lab.yaml --live
 echo "OK — prévia e limpeza preservaram a aprovada e o backup mais recente."
 
+# O acesso precisa continuar possível durante a aplicação e na próxima conexão.
+printf -v strict '%q' "$PWD/examples/stateful-input.yaml"
+for state in new established; do
+    printf 'version: 1\npolicy: drop\nrules: [{id: parcial, action: accept, state: %s}]\n' "$state" > "$lab/partial.yaml"
+    missing=new
+    if [[ $state == new ]]; then missing=established; fi
+    reject "$tool apply $lab/partial.yaml $flags" "estado $missing"
+    [[ $(table) == "$previous" ]]
+done
+approved=$(remote "$tool apply $strict $flags")
+remote "$tool confirm $approved"
+server_exec "$cli" compare examples/stateful-input.yaml --live
+previous=$(table)
+[[ $previous == *"policy drop"* ]]
+next=$(remote "$other")
+wait_restore "$next"
+[[ $(table) == "$previous" ]]
+server_exec nft delete table inet guardiao
+server_exec "$cli" restore-boot
+server_exec "$cli" compare examples/stateful-input.yaml --live
+remote true
+echo "OK — política restritiva, SSH novo e estabelecido, expiração e restauração."
+
 # Repetir a aplicação em tabelas de encaminhamento escolhidas pelo laboratório.
 # TCP 2222 em forward não deve impedir a conexão de administração local.
 for mode in "$@"; do
@@ -157,7 +180,7 @@ for mode in "$@"; do
         family=bridge
         name=guardiao_bridge
     fi
-    printf -v example '%q' "$PWD/examples/$mode.yaml"
+    printf -v example '%q' "$PWD/examples/stateful-$mode.yaml"
     scoped="$tool apply $example $flags"
     printf 'scope: %s\n' "$mode" > "$lab/$mode.yaml"
     cat "$lab/risk.yaml" >> "$lab/$mode.yaml"
@@ -169,7 +192,7 @@ for mode in "$@"; do
     accepted=$(remote "$scoped")
     reject "$tool confirm $accepted" "não corresponde"
     remote "$tool confirm $accepted --scope $mode"
-    server_exec "$cli" compare "examples/$mode.yaml" --live
+    server_exec "$cli" compare "examples/stateful-$mode.yaml" --live
     old=$(server_exec nft -sn list table "$family" "$name")
 
     temp=$(remote "$alternative")
@@ -182,7 +205,7 @@ for mode in "$@"; do
     server_exec nft delete table "$family" "$name"
     server_exec "$cli" restore-boot --scope "$mode" --check
     server_exec "$cli" restore-boot --scope "$mode"
-    server_exec "$cli" compare "examples/$mode.yaml" --live
+    server_exec "$cli" compare "examples/stateful-$mode.yaml" --live
     [[ $(server_exec "$cli" history --scope "$mode") == *"$accepted"$'\taprovada atual'* ]]
     server_exec "$cli" prune --scope "$mode" --keep 1 --execute
     [[ -d $state_dir/$mode/$accepted && -d $state_dir/$mode/$timed && ! -e $state_dir/$mode/$temp ]]

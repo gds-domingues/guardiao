@@ -1,0 +1,18 @@
+# Laboratório com endereços estáticos. Revise interfaces e serviços antes de aplicar.
+version: 1
+scope: routed
+policy: drop
+rules:
+  - {id: invalid, action: drop, state: invalid}
+  - {id: established, action: accept, state: established}
+  - {id: related, action: accept, state: related}
+
+  # Erros ICMPv6 e descoberta da MTU do caminho.
+  - {id: unreachable, action: accept, proto: icmpv6, icmpv6_type: 1}
+  - {id: packet-too-big, action: accept, proto: icmpv6, icmpv6_type: 2}
+  - {id: time-exceeded, action: accept, proto: icmpv6, icmpv6_type: 3}
+  - {id: parameter-problem, action: accept, proto: icmpv6, icmpv6_type: 4}
+
+  # Somente novas conexões para os serviços do ensaio.
+  - {id: new-tcp, action: accept, iif: lan0, oif: lan1, state: new, proto: tcp, dport: 8080}
+  - {id: new-udp, action: accept, iif: lan0, oif: lan1, state: new, proto: udp, dport: 5353}

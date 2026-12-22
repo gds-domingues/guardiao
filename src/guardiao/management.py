@@ -6,7 +6,7 @@ import subprocess
 from dataclasses import replace
 from ipaddress import ip_address
 
-from .policy import Rule, network, validate_iif
+from .policy import Rule, network, validate_default, validate_iif
 
 
 def parse_connection(connection: str) -> dict:
@@ -50,8 +50,10 @@ def _check_interface(iif: str, src: str, dst: str) -> None:
 
 def preflight(
     rules: list[Rule], *, admin_ip: str, ssh_port: int, iif: str, connection: str,
+    default: str = "accept",
 ) -> dict:
-    """O CIDR restringe a origem. Só o IP real da sessão é testado para nova conexão."""
+    """Testar o primeiro pacote e os seguintes para o IP real da sessão."""
+    validate_default(default)
     peer = parse_connection(connection)
     if not isinstance(admin_ip, str) or ip_address(peer["src"]) not in network(admin_ip):
         raise ValueError("a origem da sessão SSH está fora do IP ou CIDR de administração")
@@ -61,13 +63,17 @@ def preflight(
 
     packet = Rule(id="ssh", action="accept", src=network(peer["src"]), dst=network(peer["dst"]),
                   iif=iif, proto="tcp", dport=ssh_port)
-    for rule in rules:
-        if not rule.enabled or not replace(rule, mac=None).covers(packet):
-            continue
-        if rule.mac is not None:
-            raise ValueError(f"não é possível prever o acesso SSH sem o MAC da regra {rule.id}")
-        if rule.action != "accept":
-            raise ValueError(f"a regra {rule.id} bloquearia uma nova conexão SSH")
-        break
-    # Sem correspondência, a política de entrada do Guardião é accept.
+    for state in ("new", "established"):
+        segment = replace(packet, state=state)
+        for rule in rules:
+            if not rule.enabled or not replace(rule, mac=None).covers(segment):
+                continue
+            if rule.mac is not None:
+                raise ValueError(f"não é possível prever o acesso SSH sem o MAC da regra {rule.id}")
+            if rule.action != "accept":
+                raise ValueError(f"a regra {rule.id} bloquearia a conexão SSH no estado {state}")
+            break
+        else:
+            if default == "drop":
+                raise ValueError(f"a política padrão bloquearia a conexão SSH no estado {state}")
     return {**peer, "iif": iif, "admin_ip": admin_ip}

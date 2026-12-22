@@ -2,9 +2,9 @@
 
 Firewall de laboratório para Linux. Você descreve regras em YAML, usa a CLI em Python para prever as decisões e aplica a política com nftables. Os testes enviam tráfego entre máquinas virtuais ou namespaces de rede e conferem os contadores no kernel.
 
-**Guardião 0.5.0** filtra o tráfego destinado ao próprio Linux, os pacotes que ele roteia e os quadros que atravessam uma ponte Ethernet. Cada escopo tem tabela, aprovação SSH, histórico e recuperação independentes.
+**Guardião 0.6.0** usa o estado que o Linux atribui a cada conexão com `conntrack`. Os novos perfis permitem manter uma sessão TCP já aberta e bloquear outra tentativa na mesma porta. Há exemplos para o próprio host, um roteador e uma ponte Ethernet.
 
-[Bridge e roteamento](docs/encaminhamento.md) · [Aplicação por SSH](docs/aplicacao.md) · [Inicialização e backups](docs/inicializacao.md) · [Resultados dos testes](docs/evolucao.md#filtragem-de-tráfego-encaminhado)
+[Conntrack e perfis restritivos](docs/conntrack.md) · [Bridge e roteamento](docs/encaminhamento.md) · [Aplicação por SSH](docs/aplicacao.md) · [Inicialização e backups](docs/inicializacao.md) · [Resultados](docs/evolucao.md#rastreamento-de-conexões)
 
 Para começar sem privilégios de administrador, experimente uma previsão e uma comparação após a [instalação](#6-instalação-e-testes). O exemplo libera TCP 8080 para `192.0.2.20` e bloqueia o restante da sub-rede.
 
@@ -21,7 +21,7 @@ A cadeia inet guardiao input corresponde ao plano.
 
 Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes do bloqueio da sub-rede. O segundo comando usa uma captura do laboratório incluída no repositório. [Veja como consultar o Linux em execução](#comparar-com-o-linux).
 
-## 1. Recursos da versão 0.5.0
+## 1. Recursos da versão 0.6.0
 
 | Destino do tráfego | `scope` no YAML | Família, tabela e cadeia | Exemplo |
 | --- | --- | --- | --- |
@@ -32,6 +32,8 @@ Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes d
 | Disponível agora | Como experimentar |
 | --- | --- |
 | Cadastrar, listar, habilitar, desabilitar e remover regras | `add`, `list`, `enable`, `disable` e `remove` editam ou consultam o arquivo |
+| Definir o que acontece quando nenhuma regra corresponde | `set-policy ARQUIVO accept` ou `set-policy ARQUIVO drop` |
+| Testar a mesma porta em momentos diferentes da conexão | `explain` com `--state new` ou `--state established` |
 | Verificar IPv4, IPv6, CIDR, protocolos, porta de destino, MAC, interface e conflitos de ordem | `validate` |
 | Simular a carga e comparar duas políticas | `plan` e `plan --against` |
 | Explicar qual regra decide e por que as anteriores foram descartadas | `explain` |
@@ -45,9 +47,9 @@ Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes d
 | Consultar o histórico por data UTC, identificador e estado | `history` |
 | Manter versões adicionais à aprovada e à pendente | `prune --keep 10` simula a limpeza. `--execute` efetiva a exclusão |
 
-Um arquivo descreve um único escopo. Os arquivos antigos continuam usando `input`. `apply` altera o firewall do Linux no namespace em que for executado. A aprovação exige outra conexão SSH. A instalação com `pip` deixa a ativação dos serviços de inicialização a cargo do administrador.
+Um arquivo descreve um único escopo. Sem `scope`, o Guardião usa `input`. Sem `policy`, a ação padrão continua sendo `accept`. `apply` altera o firewall do Linux no namespace em que for executado. A aprovação exige outra conexão SSH. A instalação com `pip` deixa a ativação dos serviços de inicialização a cargo do administrador.
 
-O [roteiro de evolução](docs/evolucao.md) propõe rastreamento do estado das conexões para a v0.6.
+O [roteiro de evolução](docs/evolucao.md) propõe um painel local de monitoramento para a v0.7.
 
 ## 2. Arquitetura e fluxo de um pacote
 
@@ -63,15 +65,18 @@ flowchart TD
     C --> T[Tabela do escopo]
     A[Tráfego destinado ao Linux] --> H[inet input]
     R[Pacote roteado] --> F[inet forward]
-    L[Quadro atravessando a ponte] --> B2[bridge forward]
+    Q2[Quadro atravessando a ponte] --> B2[bridge forward]
     H --> I{Primeira regra aplicável}
     F --> I
     B2 --> I
     T --> I
+    CT[Estado da conexão no kernel] --> I
     I -->|accept| OK[Contar e aceitar nesta cadeia]
     I -->|drop| L[Registrar até o limite do log]
     L --> D[Contar e descartar sempre]
-    I -->|Nenhuma| F[Política accept]
+    I -->|Nenhuma| PAD{Política padrão}
+    PAD -->|drop| L
+    PAD -->|accept| PASS[Continuar]
     OK --> S[Contadores via nft em JSON]
     D --> S
     L --> J[Eventos via journal, quando disponíveis]
@@ -81,7 +86,7 @@ A CLI prepara a política uma vez. O kernel avalia cada pacote mesmo que a CLI j
 
 - **Ao receber TCP 8080 de `192.0.2.20`**, a primeira regra aceita o pacote nesta cadeia. A segunda, que cobre toda a sub-rede, fica fora desse caminho.
 - **Ao receber TCP 8080 de `192.0.2.10`**, a exceção falha. O pacote corresponde à segunda regra e é descartado.
-- **Na ausência de correspondência**, `policy accept` deixa o pacote seguir. Outra cadeia ainda pode descartá-lo. Um `drop` encerra a avaliação.
+- **Na ausência de correspondência**, `policy accept` deixa o pacote seguir. Outra cadeia ainda pode descartá-lo. Em `policy drop`, a regra final `policy-drop` contabiliza os descartes e limita a frequência de log.
 
 Cada bloqueio produz duas instruções consecutivas com o mesmo filtro. A primeira limita o log a uma média de cinco registros por segundo, com rajada de dez. A segunda sempre contabiliza e descarta. Assim o limite de log não vira uma permissão acidental. Veja o [manual do nftables](https://netfilter.org/projects/nftables/manpage.html).
 
@@ -92,6 +97,7 @@ guardiao/
 ├── .github/workflows/tests.yml    # testes da CLI no GitHub
 ├── docs/
 │   ├── aplicacao.md               # operação por SSH e recuperação
+│   ├── conntrack.md               # política padrão e estados de conexão
 │   ├── encaminhamento.md          # bridge, roteamento e testes entre clientes
 │   ├── inicializacao.md           # instalação do serviço, diagnóstico e retenção
 │   └── evolucao.md                # critérios para versões futuras
@@ -103,6 +109,8 @@ guardiao/
 │   ├── routed-chain.json          # cadeia capturada no roteador
 │   ├── lab.yaml                   # cenário com seis regras
 │   ├── ssh.yaml                   # exceção administrativa de exemplo
+│   ├── stateful-*.yaml            # perfis restritivos por escopo
+│   ├── stateful-*-chain.json      # capturas dos três perfis
 │   ├── chain.json                 # amostra de regra com contador
 │   ├── lab-chain.json             # cadeia completa observada no laboratório
 │   └── events.jsonl               # três eventos sintéticos
@@ -134,6 +142,11 @@ guardiao/
 │   ├── test_history.py
 │   ├── test_forward.py
 │   ├── test_forward_readings.py
+│   ├── test_stateful.py
+│   ├── test_stateful_readings.py
+│   ├── net-lab.sh                 # topologias isoladas compartilhadas
+│   ├── stateful.sh                # ensaio do conntrack
+│   ├── stateful_traffic.py        # clientes e servidores TCP e UDP
 │   ├── forward.sh                 # dois clientes e um roteador ou uma ponte
 │   ├── boot_fixture.py            # estado de teste para uma VM descartável
 │   ├── ssh-lab.sh                 # cliente e servidor SSH efêmeros
@@ -181,6 +194,10 @@ Use [lab.yaml](examples/lab.yaml) para os testes. O arquivo completo acrescenta 
 | --- | --- |
 | `version` e `rules` | Versão inteira 1 e lista ordenada. A ordem define a precedência. |
 | `scope` | Opcional, um de `input`, `routed` ou `bridge` por arquivo. |
+| `policy` | Ação padrão da cadeia, `accept` ou `drop`. Quando `drop`, o ID `policy-drop` é reservado. |
+| `state` | Um estado por regra, `new`, `established`, `related`, `invalid` ou `untracked`. |
+| `icmpv6_type` | Tipo numérico de mensagem com `proto: icmpv6`. Veja os [tipos aceitos](docs/conntrack.md). |
+| `ether_type` | Aceita `arp` em `bridge`, sem filtros de IP, transporte ou estado. |
 | `id` | Único, até 32 caracteres. Começa por letra minúscula ASCII e admite também dígitos, `_` e `-`. |
 | `action` e `enabled` | Ação obrigatória `accept` ou `drop`. Use `enabled: false` para desligar. O padrão é `true`. |
 | `src` e `dst` | Endereço ou CIDR. Origem e destino precisam ser da mesma família. Use `192.0.2.0/24` para a rede e `192.0.2.10` para o host. |
@@ -204,6 +221,7 @@ Os exemplos usam a instalação da seção 6. As etapas 1 a 4 formam o laborató
 | 6. Aplicação remota | [deploy.py](src/guardiao/deploy.py) coordena as operações e [recovery.py](src/guardiao/recovery.py) recupera a versão anterior. | Outra conexão confirma. Perder a sessão ou encerrar a CLI ainda permite a reversão. |
 | 7. Reinicialização e retenção | [boot.py](src/guardiao/boot.py) confere o plano aprovado em uma rede isolada. [history.py](src/guardiao/history.py) identifica os backups elegíveis. | Uma pendência antiga nunca vira aprovação. O histórico distingue as versões protegidas e a prévia mostra os IDs a remover. |
 | 8. Encaminhamento | [forward.sh](tests/forward.sh) verifica o mesmo fluxo em duas topologias. | O bloqueio entre clientes preserva o acesso ao próprio equipamento. A reversão recupera a comunicação anterior. |
+| 9. Rastreamento de conexões | [stateful.sh](tests/stateful.sh) mantém uma conexão aberta durante a troca da política e tenta iniciar outra. | A sessão existente continua, a nova é bloqueada e os serviços autorizados respondem em IPv4 e IPv6. |
 
 ### Etapa 1 — editar uma cópia
 
@@ -253,7 +271,7 @@ Em `status`, é o comentário da regra de decisão que identifica o contador de 
 
 ### Etapa 5 — explicar uma decisão
 
-`explain` percorre as regras habilitadas na ordem do YAML até a primeira correspondência. Sem correspondência, mostra a política padrão `accept`. A previsão vale para esta cadeia. Ela não envia pacotes nem garante que o serviço esteja acessível.
+`explain` percorre as regras habilitadas na ordem do YAML até a primeira correspondência. Sem correspondência, mostra a política padrão do arquivo. A previsão vale para esta cadeia. Ela não envia pacotes nem garante que o serviço esteja acessível.
 
 ```bash
 guardiao explain examples/lab.yaml --src 192.0.2.10 --dst 192.0.2.1 --proto icmp
@@ -289,7 +307,7 @@ guardiao compare examples/lab.yaml --live
 | `1` | Há diferenças entre o estado ativo (`-`) e a proposta (`+`). |
 | `2` | A comparação é inconclusiva. Verifique a entrada, a permissão de leitura ou a expressão indicada. |
 
-O leitor reconhece o subconjunto de expressões gerado pelo Guardião. Uma expressão desconhecida, como `ct state`, é mostrada com sua posição na cadeia. A comparação verifica a estrutura e a ordem das regras. Duas políticas escritas de formas diferentes podem produzir o mesmo efeito e ainda gerar diferenças.
+O leitor reconhece o subconjunto de expressões gerado pelo Guardião, inclusive um estado de conexão por regra. Uma expressão desconhecida é mostrada com sua posição na cadeia. A comparação verifica a estrutura e a ordem das regras. Duas políticas escritas de formas diferentes podem produzir o mesmo efeito e ainda gerar diferenças.
 
 ## 6. Instalação e testes
 
@@ -381,7 +399,21 @@ guardiao explain examples/bridge.yaml --src 192.0.2.10 --dst 192.0.2.20 --proto 
 
 Para testar tráfego real, execute `sudo bash tests/forward.sh routed` e, em um kernel com `CONFIG_NF_TABLES_BRIDGE`, `sudo bash tests/forward.sh bridge`. O [guia do laboratório](docs/encaminhamento.md) explica as duas topologias, os resultados esperados e a limitação encontrada no WSL 2.
 
+### Etapa 9 — testar o estado da conexão
+
+Experimente duas previsões para TCP 8081 sem alterar a rede.
+
+```bash
+guardiao explain examples/stateful-input.yaml --src 192.0.2.10 --dst 192.0.2.1 --proto tcp --dport 8081 --iif lan0 --state new
+guardiao explain examples/stateful-input.yaml --src 192.0.2.10 --dst 192.0.2.1 --proto tcp --dport 8081 --iif lan0 --state established
+guardiao compare examples/stateful-input.yaml examples/stateful-input-chain.json
+```
+
+A primeira tentativa cai em `policy-drop`. A segunda passa por `established`. Para repetir com conexões reais, execute `sudo bash tests/stateful.sh input`, `sudo bash tests/stateful.sh routed` ou `sudo bash tests/stateful.sh bridge` em um kernel compatível. Consulte o [guia dos perfis](docs/conntrack.md) antes de aplicar uma política restritiva.
+
 ## 7. Riscos técnicos e limites
+
+- **Política restritiva.** Os perfis de exemplo pressupõem IPs estáticos e serviços de laboratório. Confira o IP, a porta e a interface de administração, o DHCP e a configuração IPv6 da sua rede. Uma regra para `established` pode preservar conexões que você deseja encerrar.
 
 - **Inicialização.** Se o serviço falhar, a rede pode iniciar sem a política do Guardião. Verifique o journal após cada teste. Mantenha o console disponível, especialmente após alterar interfaces ou endereços administrativos.
 
