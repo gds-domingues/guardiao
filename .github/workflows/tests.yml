@@ -25,3 +25,5 @@ jobs:
       - run: bash -n tests/net-lab.sh
       - run: bash -n tests/stateful.sh
       - run: python -m py_compile tests/stateful_traffic.py
+      - run: python -m py_compile tests/dashboard_lab.py
+      - run: node --check src/guardiao/web/app.js

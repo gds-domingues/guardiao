@@ -92,11 +92,22 @@ A suíte de Python passou nos 93 testes no Ubuntu 24.04 do WSL 2. O laboratório
 
 Os testes de inicialização conferem o conteúdo das políticas. O estado das conexões não persiste ao reiniciar o kernel.
 
+## Painel local de monitoramento
+
+**v0.7.0 implementada.** O [painel](painel.md) oferece uma demonstração sintética, leitura de capturas e atualização pelo coletor Linux. O processo HTTP pode rodar na conta comum. Apenas a CLI aplica ou confirma mudanças.
+
+A suíte passou nos 125 testes no Ubuntu 24.04 do WSL 2, com Python 3.12 e nftables 1.0.9. Os ensaios de entrada, roteamento, estado de conexões e recuperação por SSH também passaram. A ponte foi verificada com as capturas das versões anteriores. O kernel do WSL utilizado não oferece a filtragem de ponte necessária para o ensaio ao vivo.
+
+| Teste | Evidência |
+| --- | --- |
+| [Painel em namespace isolado](../tests/dashboard_lab.py) | Um ping no loopback acrescentou dois pacotes e 168 bytes. A variação apareceu no histórico. A troca do plano introduziu `dns-local` e gerou uma divergência. |
+| [Leituras e comparação](../tests/test_monitor.py) | A captura do laboratório exibiu cinco regras, sete pacotes e três eventos sintéticos separados. As capturas com `policy drop` coincidiram com os três planos. |
+| [Coleta](../tests/test_dashboard.py) | Os testes cobriram queda dos contadores, troca do filtro, leitura parcial, retenção de cinco minutos e interrupção do fluxo. |
+| [Servidor](../tests/test_webserver.py) | A API recusou tokens incorretos e cabeçalhos de outra origem. Métodos de escrita e solicitações de arquivos fora da lista foram recusados. |
+| Navegador | Chrome no Windows abriu a demonstração e as capturas servidas pelo WSL. A verificação passou em larguras de 320 a 1.536 pixels, incluindo navegação, filtros, paginação, gráfico e comparação. |
+
 ## Próximas versões sugeridas
 
 | Versão | Objetivo | Critério para concluir |
 | --- | --- | --- |
-| **0.7** | Painel local de monitoramento | Mostrar regras, contadores, eventos e divergências por escopo. Permitir explorar capturas sem acesso administrativo. |
 | **0.8** | Alertas de atividade incomum | Configurar limites por regra, testar a agregação com eventos sintéticos e evitar alertas duplicados. |
-
-A proposta inicial para o painel é operar em modo de leitura e manter a aplicação e a confirmação de mudanças na CLI.

@@ -15,6 +15,17 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--version", action="version", version="Guardião " + version("guardiao-lab"))
     commands = cli.add_subparsers(dest="command", required=True)
 
+    commands.add_parser("collect", help="ler as cadeias e o journal para dashboard --live")
+    panel = commands.add_parser("dashboard", help="abrir um painel local de leitura (padrão demonstração)")
+    source = panel.add_mutually_exclusive_group()
+    source.add_argument("--capture", action="append", metavar="[ESCOPO=]JSON",
+                        help="captura nft -j por escopo, repetível (padrão input)")
+    source.add_argument("--live", action="store_true", help="ler a saída contínua de collect por um pipe")
+    panel.add_argument("--events", type=Path, metavar="JSONL", help="exportação do journal para --capture")
+    panel.add_argument("--policy", action="append", metavar="[ESCOPO=]YAML",
+                       help="plano de comparação por escopo, repetível (padrão input)")
+    panel.add_argument("--port", type=int, default=0, help="porta em 127.0.0.1 (padrão 0, automática)")
+
     def scoped(name: str, help_text: str):
         cmd = commands.add_parser(name, help=help_text)
         cmd.add_argument("--scope", choices=tuple(recovery.TARGETS), default="input",
@@ -115,6 +126,9 @@ def main(argv=None) -> int:
     cli = parser()
     args = cli.parse_args(argv)
     try:
+        if args.command in ("dashboard", "collect"):
+            from . import dashboard
+            return dashboard.run(args)
         if args.command == "restore-boot":
             print(boot.restore(check=args.check, scope=args.scope))
             return 0

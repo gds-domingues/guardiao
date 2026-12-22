@@ -2,9 +2,13 @@
 
 Firewall de laboratório para Linux. Você descreve regras em YAML, usa a CLI em Python para prever as decisões e aplica a política com nftables. Os testes enviam tráfego entre máquinas virtuais ou namespaces de rede e conferem os contadores no kernel.
 
-**Guardião 0.6.0** usa o estado que o Linux atribui a cada conexão com `conntrack`. Os novos perfis permitem manter uma sessão TCP já aberta e bloquear outra tentativa na mesma porta. Há exemplos para o próprio host, um roteador e uma ponte Ethernet.
+**Guardião 0.7.0** traz um [painel local](docs/painel.md) para acompanhar regras, pacotes e eventos do host, do roteador e da ponte. Compare cada cadeia com seu plano YAML e investigue um bloqueio pelo IP de origem. O painel é somente leitura.
 
-[Conntrack e perfis restritivos](docs/conntrack.md) · [Bridge e roteamento](docs/encaminhamento.md) · [Aplicação por SSH](docs/aplicacao.md) · [Inicialização e backups](docs/inicializacao.md) · [Resultados](docs/evolucao.md#rastreamento-de-conexões)
+[Guia do painel](docs/painel.md) · [Conntrack](docs/conntrack.md) · [Bridge e roteamento](docs/encaminhamento.md) · [Aplicação por SSH](docs/aplicacao.md) · [Inicialização e backups](docs/inicializacao.md) · [Resultados](docs/evolucao.md#painel-local-de-monitoramento)
+
+Depois da [instalação](#6-instalação-e-testes), execute `guardiao dashboard` sem `sudo` e abra o link completo que aparece no terminal. A demonstração usa dados sintéticos. Selecione **Roteador → Divergências** para ver uma mudança no IP administrativo. Use **Ctrl+C** para encerrar.
+
+![Demonstração do Guardião com tráfego por intervalo, origens mais bloqueadas e eventos recentes](docs/painel.png)
 
 Para começar sem privilégios de administrador, experimente uma previsão e uma comparação após a [instalação](#6-instalação-e-testes). O exemplo libera TCP 8080 para `192.0.2.20` e bloqueia o restante da sub-rede.
 
@@ -21,7 +25,7 @@ A cadeia inet guardiao input corresponde ao plano.
 
 Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes do bloqueio da sub-rede. O segundo comando usa uma captura do laboratório incluída no repositório. [Veja como consultar o Linux em execução](#comparar-com-o-linux).
 
-## 1. Recursos da versão 0.6.0
+## 1. Recursos da versão 0.7.0
 
 | Destino do tráfego | `scope` no YAML | Família, tabela e cadeia | Exemplo |
 | --- | --- | --- | --- |
@@ -40,6 +44,7 @@ Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes d
 | Confrontar o plano com o JSON de uma cadeia salva ou em execução | `compare` e `compare --live` |
 | Ler decisões ativas e seus contadores | `status` consome o JSON do nftables |
 | Ler eventos de descarte | `events` consome o JSON do journal |
+| Explorar capturas ou acompanhar o Linux pelo navegador | `dashboard` usa demonstração, `--capture` ou um fluxo de `collect` com `--live` |
 | Aplicar e reverter no servidor descartável | `tests/lab.sh` verifica a política, tira uma cópia da anterior e testa a recuperação após 15 s |
 | Trocar a política com recuperação independente da CLI | `apply` valida a sessão, salva a tabela e arma um temporizador antes da carga |
 | Consultar, confirmar ou desfazer uma mudança pendente | `pending`, `confirm` e `rollback` |
@@ -49,7 +54,7 @@ Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes d
 
 Um arquivo descreve um único escopo. Sem `scope`, o Guardião usa `input`. Sem `policy`, a ação padrão continua sendo `accept`. `apply` altera o firewall do Linux no namespace em que for executado. A aprovação exige outra conexão SSH. A instalação com `pip` deixa a ativação dos serviços de inicialização a cargo do administrador.
 
-O [roteiro de evolução](docs/evolucao.md) propõe um painel local de monitoramento para a v0.7.
+O [roteiro de evolução](docs/evolucao.md) propõe alertas de atividade incomum para a v0.8.
 
 ## 2. Arquitetura e fluxo de um pacote
 
@@ -80,6 +85,9 @@ flowchart TD
     OK --> S[Contadores via nft em JSON]
     D --> S
     L --> J[Eventos via journal, quando disponíveis]
+    J --> WEB[Painel de leitura]
+    S --> WEB
+    B --> WEB
 ```
 
 A CLI prepara a política uma vez. O kernel avalia cada pacote mesmo que a CLI já tenha terminado. Isso separa o custo de ler YAML do custo de filtrar tráfego.
@@ -100,6 +108,7 @@ guardiao/
 │   ├── conntrack.md               # política padrão e estados de conexão
 │   ├── encaminhamento.md          # bridge, roteamento e testes entre clientes
 │   ├── inicializacao.md           # instalação do serviço, diagnóstico e retenção
+│   ├── painel.md                  # demonstração, capturas e dados ao vivo
 │   └── evolucao.md                # critérios para versões futuras
 ├── examples/
 │   ├── base.yaml                  # política vazia para iniciar
@@ -128,12 +137,21 @@ guardiao/
 │   ├── boot.py                    # ensaio e restauração da política aprovada
 │   ├── history.py                 # histórico e retenção manual
 │   ├── readings.py                # leitura dos dois formatos JSON
+│   ├── monitor.py                 # regras, eventos e comparação por escopo
+│   ├── dashboard.py               # coleta, histórico e atualização do painel
+│   ├── demo.py                    # amostra sintética
+│   ├── webserver.py               # HTTP local com token de sessão
+│   ├── web/                       # HTML, CSS, JavaScript e ícone
 │   └── cli.py                     # comandos de terminal
 ├── systemd/guardiao-restore.service
 ├── systemd/guardiao-restore@.service
 ├── tests/
 │   ├── test_policy.py
 │   ├── test_cli.py
+│   ├── test_monitor.py
+│   ├── test_dashboard.py
+│   ├── test_webserver.py
+│   ├── dashboard_lab.py           # painel, tráfego real e comparação em rede isolada
 │   ├── test_explain.py
 │   ├── test_session.py
 │   ├── test_management.py
@@ -222,6 +240,7 @@ Os exemplos usam a instalação da seção 6. As etapas 1 a 4 formam o laborató
 | 7. Reinicialização e retenção | [boot.py](src/guardiao/boot.py) confere o plano aprovado em uma rede isolada. [history.py](src/guardiao/history.py) identifica os backups elegíveis. | Uma pendência antiga nunca vira aprovação. O histórico distingue as versões protegidas e a prévia mostra os IDs a remover. |
 | 8. Encaminhamento | [forward.sh](tests/forward.sh) verifica o mesmo fluxo em duas topologias. | O bloqueio entre clientes preserva o acesso ao próprio equipamento. A reversão recupera a comunicação anterior. |
 | 9. Rastreamento de conexões | [stateful.sh](tests/stateful.sh) mantém uma conexão aberta durante a troca da política e tenta iniciar outra. | A sessão existente continua, a nova é bloqueada e os serviços autorizados respondem em IPv4 e IPv6. |
+| 10. Painel local | [dashboard.py](src/guardiao/dashboard.py) separa a coleta da interface web. | Explorar uma captura sem privilégios, medir tráfego real e detectar uma divergência sem editar o firewall pelo painel. |
 
 ### Etapa 1 — editar uma cópia
 
@@ -411,7 +430,20 @@ guardiao compare examples/stateful-input.yaml examples/stateful-input-chain.json
 
 A primeira tentativa cai em `policy-drop`. A segunda passa por `established`. Para repetir com conexões reais, execute `sudo bash tests/stateful.sh input`, `sudo bash tests/stateful.sh routed` ou `sudo bash tests/stateful.sh bridge` em um kernel compatível. Consulte o [guia dos perfis](docs/conntrack.md) antes de aplicar uma política restritiva.
 
+### Etapa 10 — explorar o painel
+
+```bash
+guardiao dashboard --capture examples/lab-chain.json \
+  --events examples/events.jsonl --policy examples/lab.yaml
+```
+
+Confira os cinco contadores, os sete pacotes e os três eventos sintéticos. Clique em `192.0.2.10` para ver os dois registros dessa origem. Consulte o [guia do painel](docs/painel.md) para carregar os três escopos ou conectar o coletor ao vivo.
+
+Para repetir o teste de integração no Linux, encerre o painel e execute `sudo .venv/bin/python tests/dashboard_lab.py`. O ensaio cria uma rede isolada, mede um ping pelo painel e verifica uma alteração do plano.
+
 ## 7. Riscos técnicos e limites
+
+- **Painel local.** Mantenha o link da sessão privado. O painel expõe dados de rede a quem tiver acesso ao token e ao endereço local. Os eventos são uma amostra sujeita ao limite de log. Os contadores de regras não incluem pacotes aceitos apenas pela política padrão.
 
 - **Política restritiva.** Os perfis de exemplo pressupõem IPs estáticos e serviços de laboratório. Confira o IP, a porta e a interface de administração, o DHCP e a configuração IPv6 da sua rede. Uma regra para `established` pode preservar conexões que você deseja encerrar.
 

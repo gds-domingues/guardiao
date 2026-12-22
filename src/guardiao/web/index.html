@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Guardião · Monitoramento</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside>
+    <div class="brand"><img src="/icon.svg" alt="">Guardião</div>
+    <div class="section-label">Monitoramento</div>
+    <nav aria-label="Telas">
+      <button data-view="overview" aria-current="page"><i data-icon="grid"></i>Visão geral</button>
+      <button data-view="rules"><i data-icon="list"></i>Regras</button>
+      <button data-view="events"><i data-icon="pulse"></i>Eventos</button>
+      <button data-view="diff"><i data-icon="diff"></i>Divergências</button>
+    </nav>
+    <div class="bottom">
+      <button id="guide"><i data-icon="help"></i>Guia do painel</button>
+      <div class="lock"><i data-icon="lock"></i>Somente leitura</div>
+      <small>Guardião &nbsp; v0.7.0</small>
+    </div>
+  </aside>
+  <div class="main">
+    <header>
+      <div id="scopes" role="group" aria-label="Escopo">
+        <button data-scope="input"><i data-icon="host"></i>Host</button>
+        <button data-scope="routed"><i data-icon="route"></i>Roteador</button>
+        <button data-scope="bridge"><i data-icon="bridge"></i>Ponte</button>
+      </div>
+      <div class="source">
+        <span id="mode" class="badge"></span>
+        <time id="clock"></time>
+        <button id="pause" hidden></button>
+        <button id="help" aria-label="Guia do painel" title="Guia do painel"><i data-icon="help"></i></button>
+      </div>
+    </header>
+    <main>
+      <div class="flex heading">
+        <div><h1>Visão geral</h1><div id="subtitle"></div></div>
+        <button id="compare" hidden></button>
+      </div>
+      <p id="notice" role="status" hidden></p>
+      <p id="error" role="alert" hidden></p>
+      <noscript>Habilite JavaScript para consultar o painel local.</noscript>
+      <div id="overview" hidden>
+        <section id="metrics" aria-label="Contadores das regras"></section>
+        <div class="charts">
+          <section class="panel">
+            <div class="flex">
+              <h2 id="chart-title">Tráfego de pacotes</h2>
+              <select id="period" aria-label="Período do gráfico">
+                <option value="60">Último minuto</option>
+                <option value="300">Últimos 5 min</option>
+              </select>
+            </div>
+            <div id="graph"></div>
+          </section>
+          <section class="panel">
+            <div class="flex"><h2>Origens mais bloqueadas</h2><i data-icon="rank"></i></div>
+            <p class="hint">Por número de eventos registrados</p>
+            <div id="ranking"></div>
+          </section>
+        </div>
+      </div>
+      <section class="panel table-panel" id="records" hidden>
+        <div class="flex">
+          <h2 id="table-title"></h2>
+          <button id="all">Ver todos <i data-icon="arrow"></i></button>
+          <div id="filters" hidden>
+            <label><i data-icon="search"></i><input type="search" aria-label="Buscar registros" placeholder="Buscar IP, porta ou regra"></label>
+            <select id="filter" aria-label="Filtrar registros"></select>
+          </div>
+        </div>
+        <div class="scroll"><table><thead></thead><tbody></tbody></table></div>
+        <div id="pager" hidden>
+          <span></span>
+          <button id="prev" aria-label="Página anterior">Anterior</button>
+          <button id="next" aria-label="Próxima página">Próxima</button>
+        </div>
+      </section>
+      <section class="panel" id="changes" hidden>
+        <h2></h2>
+        <p></p>
+        <pre></pre>
+      </section>
+    </main>
+  </div>
+  <dialog aria-labelledby="guide-title">
+    <div class="flex"><h2 id="guide-title">Como ler o painel</h2><button id="close" aria-label="Fechar"><i data-icon="close"></i></button></div>
+    <p><strong>Escopos</strong> · Host recebe tráfego local. Roteador encaminha pacotes entre redes. Ponte encaminha quadros Ethernet. Cada aba consulta uma cadeia independente.</p>
+    <p><strong>Origem dos dados</strong> · A demonstração é sintética. Abra uma captura com <code>guardiao dashboard --capture cadeia.json</code> ou conecte o coletor com <code>guardiao dashboard --live</code> pelo terminal.</p>
+    <p><strong>Pacotes</strong> · Somamos apenas regras com contador. O gráfico mostra a variação entre coletas. A política padrão de aceitação não possui contador. Uma permissão vale para esta cadeia.</p>
+    <p><strong>Eventos</strong> · O log tem limite de frequência. Os totais por origem usam até 500 eventos disponíveis no escopo. Clique em um endereço para filtrar a lista. Horários em UTC.</p>
+    <p><strong>Divergências</strong> · Use <code>--policy plano.yaml</code> para comparar com o plano. Alterações e confirmações continuam na CLI.</p>
+  </dialog>
+</body>
+</html>
