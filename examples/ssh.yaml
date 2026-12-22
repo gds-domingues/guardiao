@@ -1,0 +1,14 @@
+version: 1
+rules:
+  - id: permite-admin
+    action: accept
+    iif: lan0
+    src: 192.0.2.10
+    proto: tcp
+    dport: 2222
+  - id: restringe-ssh
+    action: drop
+    iif: lan0
+    src: 192.0.2.0/24
+    proto: tcp
+    dport: 2222

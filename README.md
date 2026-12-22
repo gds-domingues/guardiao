@@ -2,7 +2,9 @@
 
 Firewall de laboratório para Linux. Você descreve regras em YAML e usa a CLI em Python para validar e gerar um plano. O nftables faz a filtragem no kernel. O laboratório cria um cliente e um servidor virtuais, envia tráfego e verifica os contadores de cada decisão.
 
-**Guardião 0.2.0** permite descobrir qual regra decidiria um pacote e conferir se o Linux está usando o plano esperado. O exemplo libera TCP 8080 para `192.0.2.20` e bloqueia o restante da sub-rede. Depois da [instalação](#6-instalação-e-testes), experimente os dois comandos sem privilégios de administrador.
+**Guardião 0.3.0** aplica uma política por SSH com prazo para confirmação. Se o administrador perder o acesso, um temporizador do systemd tenta restaurar a política anterior. A aprovação exige uma nova conexão SSH. [Veja o ensaio de recuperação e o guia de aplicação](docs/aplicacao.md).
+
+Para começar sem privilégios de administrador, experimente uma previsão e uma comparação após a [instalação](#6-instalação-e-testes). O exemplo libera TCP 8080 para `192.0.2.20` e bloqueia o restante da sub-rede.
 
 ```bash
 guardiao explain examples/lab.yaml --src 192.0.2.10 --dst 192.0.2.1 --proto tcp --dport 8080
@@ -17,7 +19,7 @@ A cadeia inet guardiao input corresponde ao plano.
 
 Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes do bloqueio da sub-rede. O segundo comando usa uma captura do laboratório incluída no repositório. [Veja como consultar o Linux em execução](#comparar-com-o-linux).
 
-## 1. Escopo do MVP
+## 1. Recursos da versão 0.3.0
 
 | Disponível agora | Como experimentar |
 | --- | --- |
@@ -29,10 +31,12 @@ Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes d
 | Ler decisões ativas e seus contadores | `status` consome o JSON do nftables |
 | Ler eventos de descarte | `events` consome o JSON do journal |
 | Aplicar e reverter no servidor descartável | `tests/lab.sh` verifica a política, tira uma cópia da anterior e testa a recuperação após 15 s |
+| Trocar a política com recuperação independente da CLI | `apply` valida a sessão, salva a tabela e arma um temporizador antes da carga |
+| Consultar, confirmar ou desfazer uma mudança pendente | `pending`, `confirm` e `rollback` |
 
-O MVP protege a entrada IP do próprio host com bloqueios seletivos. Uma regra habilitada no YAML entra no plano. Para observar uma decisão real, execute o laboratório. A CLI não instala regras permanentes na máquina.
+O Guardião protege a entrada IP do próprio host com bloqueios seletivos. Uma regra habilitada no YAML entra no plano. `apply` altera o firewall do Linux no namespace em que for executado. O plano aprovado fica salvo em disco. A restauração automática após reinicialização é uma proposta para a próxima versão.
 
-O [roteiro de evolução](docs/evolucao.md) prevê aplicação no host com confirmação e recuperação independentes da sessão SSH para a v0.3. Depois vêm filtragem em bridge e políticas com estado de conexão.
+O [roteiro de evolução](docs/evolucao.md) registra os resultados da versão atual e propõe testes de reinicialização, filtragem em bridge e políticas com estado de conexão.
 
 ## 2. Arquitetura e fluxo de um pacote
 
@@ -70,10 +74,13 @@ Cada bloqueio produz duas instruções consecutivas com o mesmo filtro. A primei
 ```text
 guardiao/
 ├── .github/workflows/tests.yml    # testes da CLI no GitHub
-├── docs/evolucao.md               # critérios para versões futuras
+├── docs/
+│   ├── aplicacao.md               # operação por SSH e recuperação
+│   └── evolucao.md                # critérios para versões futuras
 ├── examples/
 │   ├── base.yaml                  # política vazia para iniciar
 │   ├── lab.yaml                   # cenário com seis regras
+│   ├── ssh.yaml                   # exceção administrativa de exemplo
 │   ├── chain.json                 # amostra de regra com contador
 │   ├── lab-chain.json             # cadeia completa observada no laboratório
 │   └── events.jsonl               # três eventos sintéticos
@@ -84,12 +91,21 @@ guardiao/
 │   ├── nft.py                     # geração e comparação dos planos
 │   ├── explain.py                 # avaliação de pacotes hipotéticos
 │   ├── comparison.py              # leitura da cadeia e diferenças em relação ao plano
+│   ├── management.py              # verificação do caminho administrativo
+│   ├── session.py                 # verificação do transporte OpenSSH
+│   ├── deploy.py                  # aplicação e confirmação
+│   ├── recovery.py                # cópia privada para recuperação pelo systemd
 │   ├── readings.py                # leitura dos dois formatos JSON
 │   └── cli.py                     # comandos de terminal
 ├── tests/
 │   ├── test_policy.py
 │   ├── test_cli.py
 │   ├── test_explain.py
+│   ├── test_session.py
+│   ├── test_management.py
+│   ├── test_deploy.py
+│   ├── ssh-lab.sh                 # cliente e servidor SSH efêmeros
+│   ├── remote.sh                  # ensaio de confirmação e interrupção da CLI
 │   ├── test_compare.py
 │   ├── lab.sh                     # tráfego real em rede isolada
 │   └── run.sh                     # executa as duas suítes
@@ -151,6 +167,7 @@ Os exemplos usam a instalação da seção 6. As etapas 1 a 4 formam o laborató
 | 3. Leituras | [readings.py](src/guardiao/readings.py) associa o comentário da regra ao contador e o prefixo do log ao evento. | A CLI filtra outras tabelas e mostra `-` para uma porta que não existe. |
 | 4. Rede e recuperação | [lab.sh](tests/lab.sh) exercita os filtros em dois namespaces, com cópia da política em memória. | Os cinco contadores registram tráfego e, após o prazo de reversão, a política e o ping voltam ao estado inicial. |
 | 5. Explicação e comparação | [explain.py](src/guardiao/explain.py) avalia o pacote e [comparison.py](src/guardiao/comparison.py) interpreta a cadeia exportada. | As cinco previsões coincidem com o teste de rede. Pacotes adicionais podem mudar os contadores sem gerar diferenças de política. |
+| 6. Aplicação remota | [deploy.py](src/guardiao/deploy.py) coordena as operações e [recovery.py](src/guardiao/recovery.py) recupera a versão anterior. | Outra conexão confirma. Perder a sessão ou encerrar a CLI ainda permite a reversão. |
 
 ### Etapa 1 — editar uma cópia
 
@@ -296,11 +313,21 @@ cliente (eth0)                      servidor (lan0)
 
 Não fixe o número exato de pacotes TCP no teste. Uma retransmissão também conta. O [roteiro](docs/evolucao.md) registra uma execução de referência.
 
+### Etapa 6 — testar a recuperação por SSH
+
+No Ubuntu 24.04 com systemd em execução, use o segundo laboratório. Ele cria outra rede isolada. Se faltar o OpenSSH Server, o teste baixa os pacotes pelo APT e os extrai em um diretório temporário.
+
+```bash
+sudo bash tests/remote.sh
+```
+
+O teste recusa uma regra que bloquearia a administração, exige uma segunda conexão para confirmar e interrompe a CLI com `SIGKILL` após a carga. O prazo do laboratório é de 12 segundos. O [guia de aplicação](docs/aplicacao.md) detalha os comandos para uma VM com console alternativo, o backup e as verificações após a recuperação.
+
 ## 7. Riscos técnicos e limites
 
 - **MAC e topologia.** `inet input` filtra IPv4 e IPv6 destinados ao próprio Linux. `ether saddr` vê o emissor do quadro no enlace de entrada. Após roteamento, esse endereço pode ser do roteador. Bloqueá-lo pode afetar vários clientes. Um MAC pode mudar ou ser falsificado. Confira a interface e o segmento local antes de usá-lo. A CLI confere o formato, sem inspecionar a topologia.
 - **Bridge e roteador.** Quadros que apenas atravessam uma ponte passam por `bridge forward`. Pacotes IP roteados para outro host passam por `inet forward`. O MVP cobre `inet input`. Ele não desconecta dispositivos do Wi-Fi nem filtra ARP. [Famílias e pontos de filtragem](https://netfilter.org/projects/nftables/manpage.html).
-- **SSH.** Uma regra válida pode bloquear a própria administração. O laboratório testa uma reversão com `sleep` dentro do namespace e guarda o backup em memória. Para uso remoto é necessário um temporizador independente, backup persistente e confirmação por uma nova conexão. [Plano de recuperação](docs/evolucao.md#aplicação-remota).
+- **SSH.** A aplicação requer console alternativo, rota de retorno compatível e OpenSSH. A reversão depende do kernel e do systemd em execução. O teste de tráfego usa um temporizador simples de 15 s. O ensaio SSH usa o serviço de recuperação real. [Diagnóstico e limites](docs/aplicacao.md#5-arquivos-e-diagnóstico).
 - **Outros firewalls.** Inspecione UFW, firewalld e regras de contêineres antes de combinar políticas. Evite a limpeza global do conjunto de regras. A ordem entre cadeias de mesma prioridade não é garantida.
 - **IPv6 e disponibilidade.** Restringir todo ICMPv6 pode impedir descoberta de vizinhos e sinalização de MTU. Mantenha o teste de IPv6 restrito a TCP 8443.
 - **Arquivos e privacidade.** A CLI reformata o YAML e perde comentários ao salvar. Use uma cópia e um editor de cada vez. Guarde dados reais em `local/`, ignorado pelo Git. Os exemplos usam endereços reservados para documentação.

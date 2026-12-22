@@ -1,17 +1,34 @@
-"""Interface de terminal. Somente os comandos de edição gravam o YAML."""
+"""Interface de terminal para políticas, diagnóstico e aplicação com reversão."""
 
 import argparse
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
-from . import comparison, nft, readings, storage
+from . import comparison, deploy, nft, readings, storage
 from .explain import explain
 from .policy import PROTOCOLS
 
 
 def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(prog="guardiao", description="Firewall de laboratório")
+    cli.add_argument("--version", action="version", version="Guardião " + version("guardiao-lab"))
     commands = cli.add_subparsers(dest="command", required=True)
+    commands.add_parser("pending", help="consultar transações e plano aprovado")
+    for name, help_text in (
+        ("confirm", "aprovar uma mudança por uma nova conexão SSH"),
+        ("rollback", "restaurar a política anterior a uma mudança pendente"),
+    ):
+        cmd = commands.add_parser(name, help=help_text)
+        cmd.add_argument("change", metavar="ID")
+    cmd = commands.add_parser("apply", help="aplicar temporariamente e agendar recuperação")
+    cmd.add_argument("file", type=Path, metavar="ARQUIVO")
+    cmd.add_argument("--admin-ip", required=True, help="IP ou CIDR de origem da administração")
+    cmd.add_argument("--ssh-port", required=True, type=int, help="porta SSH no servidor")
+    cmd.add_argument("--iif", required=True, help="interface administrativa")
+    cmd.add_argument("--timeout", type=int, default=120, help="prazo em segundos (10 a 900, padrão 120)")
+    cmd.add_argument("--console-ready", action="store_true", required=True,
+                     help="atesto que disponho de um console alternativo para recuperação")
     for name, help_text in (
         ("status", "ler regras e contadores de nft -j"),
         ("events", "ler bloqueios de journalctl -k -o json"),
@@ -73,6 +90,14 @@ def main(argv=None) -> int:
     cli = parser()
     args = cli.parse_args(argv)
     try:
+        if args.command == "pending":
+            print(deploy.status())
+            return 0
+        if args.command in ("confirm", "rollback"):
+            deploy.finish(args.change, confirm=args.command == "confirm")
+            result = "aprovada" if args.command == "confirm" else "revertida"
+            print(f"Transação {args.change} {result}.")
+            return 0
         if args.command in ("status", "events"):
             if args.file:
                 with args.file.open(encoding="utf-8") as stream:
@@ -81,7 +106,13 @@ def main(argv=None) -> int:
                 readings.show(args.command, sys.stdin)
             return 0
         doc, rules = storage.load(args.file)
-        if args.command == "explain":
+        if args.command == "apply":
+            change = deploy.apply(rules, admin_ip=args.admin_ip, ssh_port=args.ssh_port,
+                                  iif=args.iif, timeout=args.timeout, console_ready=args.console_ready)
+            print(change)
+            print(f"Abra outra conexão SSH e execute guardiao confirm {change} "
+                  f"antes da reversão em {args.timeout} s.", file=sys.stderr)
+        elif args.command == "explain":
             print(explain(rules, src=args.src, dst=args.dst, proto=args.proto,
                           dport=args.dport, iif=args.iif, mac=args.mac))
         elif args.command == "compare":

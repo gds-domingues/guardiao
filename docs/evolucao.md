@@ -33,19 +33,24 @@ Os [testes de comparação](../tests/test_compare.py) também cobrem a ordem da 
 
 ## Aplicação remota
 
-**Projeto para v0.3.** A v0.2.0 não oferece `apply` para o host. O ensaio de quinze segundos testa o caminho de recuperação sem confirmação. Ele não comprova recuperação de uma sessão SSH perdida.
+**v0.3.0 implementada.** O [guia operacional](aplicacao.md) descreve a validação da sessão, o backup de `inet guardiao`, o ensaio da restauração, a troca em lote e a confirmação por outro transporte SSH.
 
-1. **Preparar.** Exigir console alternativo disponível na VM de teste. Informar IP ou rede de administração, interface e porta SSH efetivos. Checar a nova política para essa origem, inclusive para uma conexão nova.
-2. **Preservar.** Serializar alterações com um bloqueio local. Verificar que a tabela pertence ao Guardião. Salvar apenas `inet guardiao` em arquivo restrito ao administrador ou registrar sua ausência. Guardar separadamente os contadores para auditoria.
-3. **Validar.** Preparar o lote de troca e o de restauração. Usar `nft --check -f` em contexto compatível com cada estado inicial. Se antes não havia tabela, a restauração apenas desfaz a criação. Recusar alterações concorrentes.
-4. **Armar a recuperação.** Usar um serviço do sistema com temporizador, por exemplo [systemd-run com --on-active](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html). Verificar que foi agendado antes de autorizar a carga. Vincular a restauração ao identificador único da mudança.
-5. **Aplicar.** Enviar a substituição da tabela em um lote `nft -f`. Em falha, verificar o estado efetivo. Nenhuma operação deve apagar tabelas de outros programas.
-6. **Confirmar.** Abrir outra sessão SSH sem reutilizar a conexão existente. Confirmar o identificador dentro do prazo, então cancelar o temporizador e persistir a versão aprovada. Sem confirmação, restaurar, verificar e registrar o resultado.
+No Ubuntu 24.04 em WSL 2 com systemd 255 e nftables 1.0.9, a suíte de Python passou nos 42 testes. O [ensaio SSH](../tests/remote.sh) usou dois namespaces e chaves efêmeras. O servidor ficava no mesmo kernel do WSL. A execução não incluiu reinicialização da máquina.
 
-A etapa termina quando perder o SSH ou encerrar a CLI ainda dispara a recuperação, uma transação antiga não desfaz a nova e as outras tabelas continuam intactas. Repetir em uma VM com console local, com e sem política anterior.
+| Cenário | Evidência |
+| --- | --- |
+| Uma tabela de outro programa ocupa o nome reservado, ou uma regra fecha a porta administrativa | A aplicação é recusada antes da troca. |
+| A conexão inicial termina sem confirmação e não havia tabela anterior | O temporizador remove a tabela temporária. Uma nova conexão SSH funciona. |
+| A mesma conexão tenta confirmar | A CLI recusa. Uma segunda conexão iniciada após a carga consegue aprovar. |
+| Duas alterações disputam a confirmação | A pendência bloqueia a segunda aplicação. Um ID antigo não desfaz a atual. |
+| A CLI recebe `SIGKILL` após a carga | O serviço independente recupera a última política aprovada. A tabela de outro programa permanece intacta. |
 
-## Bridge e estado das conexões
+## Próximas versões sugeridas
 
-Criar um segundo cenário com dois clientes em lados opostos de uma ponte Linux. Filtrar os quadros em `bridge forward`. Tratar `inet forward` como cenário distinto para roteamento. Para uma política restritiva com rastreamento de conexões, definir primeiro como tratar loopback, conexões existentes, protocolos de controle e administração.
+| Versão | Objetivo | Critério para concluir |
+| --- | --- | --- |
+| **0.4** | Recuperação após reinicialização, histórico de versões e retenção de backups | Em VM com console, reiniciar com mudança pendente e com política aprovada. Carregar apenas a última aprovada, preservar tabelas externas e registrar falhas. |
+| **0.5** | Filtragem de tráfego roteado e em bridge | Ligar dois clientes por uma ponte e depois por um roteador. Distinguir `inet input`, `bridge forward` e `inet forward`. Bloquear o tráfego selecionado sem perder o acesso ao próprio host. |
+| **0.6** | Rastreamento de conexões com conntrack e perfis restritivos | Diferenciar conexões novas, estabelecidas e relacionadas. Validar loopback, retorno TCP/UDP, mensagens necessárias de ICMPv6 e administração por nova sessão SSH. |
 
-A etapa termina quando os testes distinguem tráfego destinado ao host, tráfego atravessando a ponte e tráfego roteado. Uma regra de bridge deve bloquear o quadro selecionado e preservar o acesso administrativo ao host.
+A ordem prioriza a recuperação antes de ampliar o alcance dos bloqueios. Até a v0.4, consulte o [procedimento de diagnóstico](aplicacao.md#5-arquivos-e-diagnóstico) se o sistema for reiniciado durante uma mudança.

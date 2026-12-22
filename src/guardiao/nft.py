@@ -1,6 +1,7 @@
 """Etapa 2. Geração determinística do plano, sem executar comandos do sistema."""
 
 from difflib import unified_diff
+from uuid import UUID
 
 from .policy import Rule
 
@@ -44,10 +45,11 @@ def instructions(rules: list[Rule]) -> list[str]:
     return lines
 
 
-def render(rules: list[Rule]) -> str:
+def render(rules: list[Rule], *, transaction: str | None = None) -> str:
     # create falha se já existir uma tabela com o mesmo nome.
+    marker = f' {{ comment "guardiao:{UUID(transaction).hex}"; }}' if transaction else ""
     lines = [
-        "create table inet guardiao",
+        "create table inet guardiao" + marker,
         f"add chain inet guardiao input {{ {CHAIN} }}",
     ]
     lines.extend(f"add rule inet guardiao input {line}" for line in instructions(rules))
