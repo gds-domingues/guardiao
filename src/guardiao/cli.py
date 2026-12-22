@@ -4,7 +4,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import nft, readings, storage
+from . import comparison, nft, readings, storage
+from .explain import explain
 from .policy import PROTOCOLS
 
 
@@ -25,6 +26,8 @@ def parser() -> argparse.ArgumentParser:
         ("disable", "desabilitar uma regra no YAML"),
         ("remove", "remover uma regra do YAML"),
         ("plan", "gerar plano nftables sem executá-lo"),
+        ("explain", "prever a primeira decisão da cadeia para um pacote"),
+        ("compare", "comparar o YAML com a cadeia inet guardiao input"),
     ):
         cmd = commands.add_parser(name, help=help_text)
         cmd.add_argument("file", type=Path, metavar="ARQUIVO")
@@ -32,14 +35,22 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument("id", metavar="ID")
         if name == "add":
             cmd.add_argument("action", choices=("accept", "drop"))
-            cmd.add_argument("--src", help="IP ou rede de origem")
-            cmd.add_argument("--dst", help="IP ou rede de destino")
-            cmd.add_argument("--proto", choices=PROTOCOLS)
-            cmd.add_argument("--dport", type=int, help="porta de destino")
+        if name in ("add", "explain"):
+            packet = name == "explain"
+            kind = "IP" if packet else "IP ou rede"
+            cmd.add_argument("--src", required=packet, help=f"{kind} de origem")
+            cmd.add_argument("--dst", required=packet, help=f"{kind} de destino")
+            cmd.add_argument("--proto", required=packet, choices=PROTOCOLS)
+            cmd.add_argument("--dport", type=int, help="porta de destino TCP ou UDP")
             cmd.add_argument("--iif", help="interface de entrada")
             cmd.add_argument("--mac", help="MAC de origem no enlace local")
         if name == "plan":
             cmd.add_argument("--against", type=Path, help="comparar com um YAML anterior")
+        if name == "compare":
+            source = cmd.add_mutually_exclusive_group()
+            source.add_argument("snapshot", nargs="?", type=Path, metavar="JSON",
+                                help="arquivo de nft -j ou entrada padrão se omitido")
+            source.add_argument("--live", action="store_true", help="consultar o nft local em modo de leitura")
     return cli
 
 
@@ -70,7 +81,24 @@ def main(argv=None) -> int:
                 readings.show(args.command, sys.stdin)
             return 0
         doc, rules = storage.load(args.file)
-        if args.command == "validate":
+        if args.command == "explain":
+            print(explain(rules, src=args.src, dst=args.dst, proto=args.proto,
+                          dport=args.dport, iif=args.iif, mac=args.mac))
+        elif args.command == "compare":
+            if args.live:
+                data = comparison.read_live()
+            elif args.snapshot:
+                data = args.snapshot.read_text(encoding="utf-8-sig")
+            elif sys.stdin.isatty():
+                raise ValueError("forneça um arquivo JSON, use um pipe ou informe --live")
+            else:
+                data = sys.stdin.read()
+            diff = comparison.compare(rules, data)
+            if diff:
+                print(diff)
+                return 1
+            print("A cadeia inet guardiao input corresponde ao plano.")
+        elif args.command == "validate":
             print(f"OK — {sum(r.enabled for r in rules)} de {len(rules)} regras habilitadas no YAML.")
         elif args.command == "list":
             print("ESTADO\tID\tAÇÃO\tFILTRO")

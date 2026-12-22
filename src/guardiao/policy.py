@@ -44,6 +44,20 @@ def network(value: str) -> Network:
         raise ValueError(f"IP inválido ou bits de host no CIDR ({value})") from exc
 
 
+def validate_iif(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}", value):
+        raise ValueError("nome de interface inválido")
+    return value
+
+
+def validate_mac(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", value):
+        raise ValueError("MAC inválido, use seis pares hexadecimais separados por dois-pontos")
+    if int(value[:2], 16) & 1 or value == "00:00:00:00:00:00":
+        raise ValueError("use um MAC unicast de origem válido")
+    return value.lower()
+
+
 def parse_rule(raw: dict) -> Rule:
     if not isinstance(raw, dict) or not all(isinstance(k, str) for k in raw):
         raise ValueError("esperado um mapa com campos de texto")
@@ -80,17 +94,12 @@ def parse_rule(raw: dict) -> Rule:
             family = net.version
             data[key] = net
 
-    if "iif" in data and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}", data["iif"]):
-        raise ValueError("nome de interface inválido")
+    if "iif" in data:
+        data["iif"] = validate_iif(data["iif"])
     if "mac" in data:
-        mac = data["mac"].lower()
-        if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
-            raise ValueError("MAC inválido, use seis pares hexadecimais separados por dois-pontos")
-        if int(mac[:2], 16) & 1 or mac == "00:00:00:00:00:00":
-            raise ValueError("use um MAC unicast de origem válido")
+        data["mac"] = validate_mac(data["mac"])
         if data.get("iif") in (None, "lo"):
             raise ValueError("mac exige iif com uma interface Ethernet da rede local")
-        data["mac"] = mac
     return Rule(**data)
 
 

@@ -27,20 +27,30 @@ def match(rule: Rule) -> str:
     return " ".join(parts)
 
 
-def render(rules: list[Rule]) -> str:
-    # create falha se já existir uma tabela com o mesmo nome.
-    lines = [
-        "create table inet guardiao",
-        "add chain inet guardiao input { type filter hook input priority 0; policy accept; }",
-    ]
+CHAIN = "type filter hook input priority 0; policy accept;"
+
+
+def instructions(rules: list[Rule]) -> list[str]:
+    """Uma linha por regra física, incluindo os logs antes dos descartes."""
+    lines = []
     for rule in rules:
         if not rule.enabled:
             continue
-        start = f"add rule inet guardiao input {match(rule)}"
+        start = match(rule)
         if rule.action == "drop":
             # O limite só controla o registro. O descarte ocorre mesmo sem log.
             lines.append(f'{start} limit rate 5/second burst 10 packets log prefix "guardiao:{rule.id} "')
         lines.append(f'{start} counter {rule.action} comment "{rule.id}"')
+    return lines
+
+
+def render(rules: list[Rule]) -> str:
+    # create falha se já existir uma tabela com o mesmo nome.
+    lines = [
+        "create table inet guardiao",
+        f"add chain inet guardiao input {{ {CHAIN} }}",
+    ]
+    lines.extend(f"add rule inet guardiao input {line}" for line in instructions(rules))
     return "\n".join(lines) + "\n"
 
 

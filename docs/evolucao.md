@@ -14,17 +14,26 @@ Execução de referência no Ubuntu 24.04 LTS em WSL 2, com kernel 6.18.58.1, nf
 
 O mesmo laboratório passou em uma VM QEMU com Alpine Linux, kernel 6.12.123 e nftables 1.1.3. O teste confirma o incremento dos contadores, a restauração da política anterior e o retorno do ping. A leitura de eventos foi verificada com amostras sintéticas.
 
-## v0.2 — Explicar e comparar
+## v0.2.0 — Explicar e comparar
 
-1. Receber uma descrição de pacote e percorrer as regras habilitadas na ordem do YAML. Mostrar a primeira decisão e os filtros que eliminaram as anteriores.
-2. Ler a cadeia como JSON. Separar condições, comentários e vereditos de dados voláteis como contadores e identificadores internos.
-3. Comparar o plano com a política ativa. Indicar explicitamente qualquer expressão desconhecida.
+O comando `explain` avalia um pacote hipotético. O comando `compare` verifica a cadeia de entrada a partir de um arquivo, da entrada padrão ou de uma consulta local ao nftables. Consulte os [exemplos de uso](../README.md#comparar-com-o-linux).
 
-A etapa termina quando a explicação prevê as cinco decisões do laboratório e o simples aumento de um contador não aparece como mudança de política.
+### Evidências da v0.2.0
+
+No WSL 2, o laboratório produziu os cinco resultados da tabela acima. As previsões em [test_explain.py](../tests/test_explain.py) coincidiram com os IDs e as ações observados. A reversão recuperou o ping ao fim do ensaio.
+
+| Ensaio | Resultado |
+| --- | --- |
+| Comparação da cadeia exportada pelo servidor após o tráfego | O plano coincidiu com a cadeia. |
+| Alteração dos valores dos contadores e dos identificadores internos na [captura de exemplo](../examples/lab-chain.json) | Os valores novos não alteraram o resultado. |
+| Inclusão de um descarte TCP na porta 9999 em um namespace descartável | `compare --live` mostrou a linha adicional e retornou `1`. |
+| Inclusão de `ct state established accept` no mesmo namespace | A CLI apontou a expressão de estado que não interpreta e retornou `2`. |
+
+Os [testes de comparação](../tests/test_compare.py) também cobrem a ordem da exceção, os comentários, as portas, os vereditos e os limites de log. A captura usa nftables 1.1.3. A consulta direta foi exercitada com nftables 1.0.9.
 
 ## Aplicação remota
 
-**Projeto para v0.3.** A v0.1 não oferece `apply` para o host. O ensaio de quinze segundos testa o caminho de recuperação sem confirmação. Ele não comprova recuperação de uma sessão SSH perdida.
+**Projeto para v0.3.** A v0.2.0 não oferece `apply` para o host. O ensaio de quinze segundos testa o caminho de recuperação sem confirmação. Ele não comprova recuperação de uma sessão SSH perdida.
 
 1. **Preparar.** Exigir console alternativo disponível na VM de teste. Informar IP ou rede de administração, interface e porta SSH efetivos. Checar a nova política para essa origem, inclusive para uma conexão nova.
 2. **Preservar.** Serializar alterações com um bloqueio local. Verificar que a tabela pertence ao Guardião. Salvar apenas `inet guardiao` em arquivo restrito ao administrador ou registrar sua ausência. Guardar separadamente os contadores para auditoria.

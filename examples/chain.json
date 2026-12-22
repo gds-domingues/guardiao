@@ -1,6 +1,6 @@
 {
   "nftables": [
-    {"chain": {"family": "inet", "table": "guardiao", "name": "input", "policy": "accept"}},
+    {"chain": {"family": "inet", "table": "guardiao", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "accept"}},
     {"rule": {
       "family": "inet", "table": "guardiao", "chain": "input", "comment": "bloqueia-ping",
       "expr": [

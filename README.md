@@ -2,7 +2,20 @@
 
 Firewall de laboratório para Linux. Você descreve regras em YAML e usa a CLI em Python para validar e gerar um plano. O nftables faz a filtragem no kernel. O laboratório cria um cliente e um servidor virtuais, envia tráfego e verifica os contadores de cada decisão.
 
-**Experimento da versão 0.1** — Como liberar TCP 8080 para um único IP, bloquear o restante da rede e demonstrar que a exceção funcionou? O exemplo usa `192.0.2.20` como administrador e `192.0.2.10` como cliente comum. [Ir para os testes](#6-instalação-e-testes).
+**Guardião 0.2.0** permite descobrir qual regra decidiria um pacote e conferir se o Linux está usando o plano esperado. O exemplo libera TCP 8080 para `192.0.2.20` e bloqueia o restante da sub-rede. Depois da [instalação](#6-instalação-e-testes), experimente os dois comandos sem privilégios de administrador.
+
+```bash
+guardiao explain examples/lab.yaml --src 192.0.2.10 --dst 192.0.2.1 --proto tcp --dport 8080
+guardiao compare examples/lab.yaml examples/lab-chain.json
+```
+
+```text
+libera-admin — src 192.0.2.10 fora de 192.0.2.20/32
+Decisão prevista — drop (regra bloqueia-web)
+A cadeia inet guardiao input corresponde ao plano.
+```
+
+Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes do bloqueio da sub-rede. O segundo comando usa uma captura do laboratório incluída no repositório. [Veja como consultar o Linux em execução](#comparar-com-o-linux).
 
 ## 1. Escopo do MVP
 
@@ -11,20 +24,26 @@ Firewall de laboratório para Linux. Você descreve regras em YAML e usa a CLI e
 | Cadastrar, listar, habilitar, desabilitar e remover regras | `add`, `list`, `enable`, `disable` e `remove` editam ou consultam o arquivo |
 | Verificar IPv4, IPv6, CIDR, protocolos, porta de destino, MAC, interface e conflitos de ordem | `validate` |
 | Simular a carga e comparar duas políticas | `plan` e `plan --against` |
+| Explicar qual regra decide e por que as anteriores foram descartadas | `explain` |
+| Confrontar o plano com o JSON de uma cadeia salva ou em execução | `compare` e `compare --live` |
 | Ler decisões ativas e seus contadores | `status` consome o JSON do nftables |
 | Ler eventos de descarte | `events` consome o JSON do journal |
 | Aplicar e reverter no servidor descartável | `tests/lab.sh` verifica a política, tira uma cópia da anterior e testa a recuperação após 15 s |
 
 O MVP protege a entrada IP do próprio host com bloqueios seletivos. Uma regra habilitada no YAML entra no plano. Para observar uma decisão real, execute o laboratório. A CLI não instala regras permanentes na máquina.
 
-**Próximas versões** — A v0.2 deve comparar a proposta ao estado do kernel e mostrar qual regra decidiria um pacote hipotético. A v0.3 pode aplicar no host com confirmação e recuperação independentes da sessão SSH. Depois vêm filtragem em bridge e políticas com estado de conexão. O [roteiro de evolução](docs/evolucao.md) separa esses passos e seus critérios de teste.
+O [roteiro de evolução](docs/evolucao.md) prevê aplicação no host com confirmação e recuperação independentes da sessão SSH para a v0.3. Depois vêm filtragem em bridge e políticas com estado de conexão.
 
 ## 2. Arquitetura e fluxo de um pacote
 
 ```mermaid
 flowchart TD
     YAML[Política YAML] --> V[Validador Python]
+    V --> E[explain]
+    Q[Pacote hipotético] --> E
     V --> P[Plano nftables]
+    P --> B[compare]
+    T -->|JSON da cadeia| B
     P --> C[Verificação no servidor de teste]
     C --> T[Tabela inet guardiao]
     A[Pacote destinado ao servidor] --> T
@@ -56,17 +75,22 @@ guardiao/
 │   ├── base.yaml                  # política vazia para iniciar
 │   ├── lab.yaml                   # cenário com seis regras
 │   ├── chain.json                 # amostra de regra com contador
+│   ├── lab-chain.json             # cadeia completa observada no laboratório
 │   └── events.jsonl               # três eventos sintéticos
 ├── src/guardiao/
 │   ├── __init__.py
 │   ├── policy.py                  # tipos, filtros e precedência
 │   ├── storage.py                 # leitura e gravação de YAML
 │   ├── nft.py                     # geração e comparação dos planos
+│   ├── explain.py                 # avaliação de pacotes hipotéticos
+│   ├── comparison.py              # leitura da cadeia e diferenças em relação ao plano
 │   ├── readings.py                # leitura dos dois formatos JSON
 │   └── cli.py                     # comandos de terminal
 ├── tests/
 │   ├── test_policy.py
 │   ├── test_cli.py
+│   ├── test_explain.py
+│   ├── test_compare.py
 │   ├── lab.sh                     # tráfego real em rede isolada
 │   └── run.sh                     # executa as duas suítes
 ├── LICENSE
@@ -118,7 +142,7 @@ Os campos presentes devem coincidir juntos. Cada regra precisa de ao menos um fi
 
 ## 5. Plano de implementação por etapas
 
-Estude o código em quatro passos. Os exemplos usam a instalação da seção 6.
+Os exemplos usam a instalação da seção 6. As etapas 1 a 4 formam o laboratório inicial. A etapa 5 usa os resultados dele para explicar e comparar decisões.
 
 | Etapa | Código e decisão | Critério de conclusão |
 | --- | --- | --- |
@@ -126,6 +150,7 @@ Estude o código em quatro passos. Os exemplos usam a instalação da seção 6.
 | 2. Plano | [nft.py](src/guardiao/nft.py) traduz apenas campos validados e mantém a ordem. | O mesmo YAML gera o mesmo texto. Desativar uma regra retira suas instruções do plano. |
 | 3. Leituras | [readings.py](src/guardiao/readings.py) associa o comentário da regra ao contador e o prefixo do log ao evento. | A CLI filtra outras tabelas e mostra `-` para uma porta que não existe. |
 | 4. Rede e recuperação | [lab.sh](tests/lab.sh) exercita os filtros em dois namespaces, com cópia da política em memória. | Os cinco contadores registram tráfego e, após o prazo de reversão, a política e o ping voltam ao estado inicial. |
+| 5. Explicação e comparação | [explain.py](src/guardiao/explain.py) avalia o pacote e [comparison.py](src/guardiao/comparison.py) interpreta a cadeia exportada. | As cinco previsões coincidem com o teste de rede. Pacotes adicionais podem mudar os contadores sem gerar diferenças de política. |
 
 ### Etapa 1 — editar uma cópia
 
@@ -173,6 +198,46 @@ sudo journalctl -k -b -o json --no-pager | guardiao events
 
 Em `status`, é o comentário da regra de decisão que identifica o contador de pacotes e bytes. Em `events`, o leitor extrai o horário UTC de `__REALTIME_TIMESTAMP` e os campos de `MESSAGE` iniciados por `guardiao:<id> `. Os eventos são amostras. O kernel [restringe por padrão os logs de outros namespaces](https://docs.kernel.org/networking/netfilter-sysctl.html). Por isso a etapa 4 comprova o descarte pelos contadores e exporta os dados antes da limpeza. [Formato JSON do journalctl](https://man7.org/linux/man-pages/man1/journalctl.1.html).
 
+### Etapa 5 — explicar uma decisão
+
+`explain` percorre as regras habilitadas na ordem do YAML até a primeira correspondência. Sem correspondência, mostra a política padrão `accept`. A previsão vale para esta cadeia. Ela não envia pacotes nem garante que o serviço esteja acessível.
+
+```bash
+guardiao explain examples/lab.yaml --src 192.0.2.10 --dst 192.0.2.1 --proto icmp
+guardiao explain examples/lab.yaml --src 192.0.2.10 --dst 192.0.2.1 --proto udp --dport 5353 --iif lan0 --mac 02:00:00:00:00:10
+guardiao explain examples/lab.yaml --src 2001:db8:1::10 --dst 2001:db8:2::1 --proto tcp --dport 8443
+```
+
+Use dois IPs individuais da mesma família. Informe `--dport` para TCP e UDP. Para ICMP, escolha `icmp` no IPv4 ou `icmpv6` no IPv6. Se um filtro de enlace ainda puder mudar a decisão, a CLI indica a regra e os dados ausentes. Por exemplo, remova `--mac` do comando UDP para ver o diagnóstico.
+
+### Comparar com o Linux
+
+O comando `compare` lê a cadeia `inet guardiao input`. Para observar uma divergência sem alterar o firewall, compare a captura com uma cópia do YAML sem a exceção do administrador.
+
+```bash
+mkdir -p local
+cp examples/lab.yaml local/proposta.yaml
+guardiao disable local/proposta.yaml libera-admin
+guardiao compare local/proposta.yaml examples/lab-chain.json
+```
+
+A linha `-ip saddr 192.0.2.20 tcp dport 8080 counter accept comment "libera-admin"` está na captura e sairia na proposta. Linhas com `+` entrariam no plano. A comparação considera a ordem das instruções, filtros, comentários, vereditos, presença de contadores, logs, limites e configuração da cadeia. Ignora os valores de pacotes e bytes e os identificadores internos (`handle`).
+
+Se a cadeia estiver ativa no namespace atual, use uma das formas abaixo. A primeira executa somente o `nft` com `sudo`. A segunda usa as permissões do usuário atual. O laboratório remove os namespaces ao terminar, então use sua captura para consultar uma execução encerrada.
+
+```bash
+sudo nft -j list chain inet guardiao input | guardiao compare examples/lab.yaml
+guardiao compare examples/lab.yaml --live
+```
+
+| Código de saída de `compare` | Interpretação |
+| --- | --- |
+| `0` | A cadeia corresponde ao plano. |
+| `1` | Há diferenças entre o estado ativo (`-`) e a proposta (`+`). |
+| `2` | A comparação é inconclusiva. Verifique a entrada, a permissão de leitura ou a expressão indicada. |
+
+O leitor reconhece o subconjunto de expressões gerado pelo Guardião. Uma expressão desconhecida, como `ct state`, é mostrada com sua posição na cadeia. A comparação verifica a estrutura e a ordem das regras. Duas políticas escritas de formas diferentes podem produzir o mesmo efeito e ainda gerar diferenças.
+
 ## 6. Instalação e testes
 
 ### Ubuntu 24.04 em VM ou WSL 2
@@ -208,6 +273,7 @@ guardiao plan examples/lab.yaml > local/lab.nft
 cat local/lab.nft
 sudo bash tests/lab.sh local/lab.nft > local/contadores.json
 guardiao status local/contadores.json
+guardiao compare examples/lab.yaml local/contadores.json
 ```
 
 O script conecta dois [namespaces de rede](https://man7.org/linux/man-pages/man8/ip-netns.8.html) por um par de interfaces virtuais. Cada um tem rotas, endereços e firewall próprios. Ambos ficam sem conexão externa.
