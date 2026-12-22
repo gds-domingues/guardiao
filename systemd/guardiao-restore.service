@@ -1,0 +1,23 @@
+[Unit]
+Description=Guardião - restaurar a última política aprovada do nftables
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=local-fs.target nftables.service
+Conflicts=shutdown.target
+RequiresMountsFor=/opt/guardiao /var/lib/guardiao
+
+[Service]
+Type=oneshot
+ExecStart=/opt/guardiao/bin/guardiao restore-boot
+RemainAfterExit=yes
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+StateDirectory=guardiao
+StateDirectoryMode=0700
+TimeoutStartSec=90
+
+[Install]
+WantedBy=sysinit.target

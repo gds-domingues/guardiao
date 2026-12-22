@@ -2,7 +2,9 @@
 
 Firewall de laboratório para Linux. Você descreve regras em YAML e usa a CLI em Python para validar e gerar um plano. O nftables faz a filtragem no kernel. O laboratório cria um cliente e um servidor virtuais, envia tráfego e verifica os contadores de cada decisão.
 
-**Guardião 0.3.0** aplica uma política por SSH com prazo para confirmação. Se o administrador perder o acesso, um temporizador do systemd tenta restaurar a política anterior. A aprovação exige uma nova conexão SSH. [Veja o ensaio de recuperação e o guia de aplicação](docs/aplicacao.md).
+**Guardião 0.4.0** recupera a última política aprovada após reiniciar o Linux. O serviço opcional do systemd descarta mudanças antigas sem confirmação e preserva tabelas de terceiros. A CLI também mostra o histórico e simula a limpeza de backups.
+
+[Aplicação por SSH](docs/aplicacao.md) · [Inicialização e backups](docs/inicializacao.md) · [Resultados dos testes](docs/evolucao.md#recuperação-após-reinicialização)
 
 Para começar sem privilégios de administrador, experimente uma previsão e uma comparação após a [instalação](#6-instalação-e-testes). O exemplo libera TCP 8080 para `192.0.2.20` e bloqueia o restante da sub-rede.
 
@@ -19,7 +21,7 @@ A cadeia inet guardiao input corresponde ao plano.
 
 Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes do bloqueio da sub-rede. O segundo comando usa uma captura do laboratório incluída no repositório. [Veja como consultar o Linux em execução](#comparar-com-o-linux).
 
-## 1. Recursos da versão 0.3.0
+## 1. Recursos da versão 0.4.0
 
 | Disponível agora | Como experimentar |
 | --- | --- |
@@ -33,10 +35,13 @@ Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes d
 | Aplicar e reverter no servidor descartável | `tests/lab.sh` verifica a política, tira uma cópia da anterior e testa a recuperação após 15 s |
 | Trocar a política com recuperação independente da CLI | `apply` valida a sessão, salva a tabela e arma um temporizador antes da carga |
 | Consultar, confirmar ou desfazer uma mudança pendente | `pending`, `confirm` e `rollback` |
+| Ensaiar a restauração do plano aprovado | `restore-boot --check` |
+| Consultar o histórico por data UTC, identificador e estado | `history` |
+| Manter versões adicionais à aprovada e à pendente | `prune --keep 10` simula a limpeza. `--execute` efetiva a exclusão |
 
-O Guardião protege a entrada IP do próprio host com bloqueios seletivos. Uma regra habilitada no YAML entra no plano. `apply` altera o firewall do Linux no namespace em que for executado. O plano aprovado fica salvo em disco. A restauração automática após reinicialização é uma proposta para a próxima versão.
+O Guardião protege a entrada IP do próprio host com bloqueios seletivos. Uma regra habilitada no YAML entra no plano. `apply` altera o firewall do Linux no namespace em que for executado. A aprovação exige outra conexão SSH. A instalação com `pip` deixa a ativação do serviço de inicialização a cargo do administrador.
 
-O [roteiro de evolução](docs/evolucao.md) registra os resultados da versão atual e propõe testes de reinicialização, filtragem em bridge e políticas com estado de conexão.
+O [roteiro de evolução](docs/evolucao.md) propõe filtragem em bridge e políticas com estado de conexão para as próximas versões.
 
 ## 2. Arquitetura e fluxo de um pacote
 
@@ -76,6 +81,7 @@ guardiao/
 ├── .github/workflows/tests.yml    # testes da CLI no GitHub
 ├── docs/
 │   ├── aplicacao.md               # operação por SSH e recuperação
+│   ├── inicializacao.md           # instalação do serviço, diagnóstico e retenção
 │   └── evolucao.md                # critérios para versões futuras
 ├── examples/
 │   ├── base.yaml                  # política vazia para iniciar
@@ -95,8 +101,11 @@ guardiao/
 │   ├── session.py                 # verificação do transporte OpenSSH
 │   ├── deploy.py                  # aplicação e confirmação
 │   ├── recovery.py                # cópia privada para recuperação pelo systemd
+│   ├── boot.py                    # ensaio e restauração da política aprovada
+│   ├── history.py                 # histórico e retenção manual
 │   ├── readings.py                # leitura dos dois formatos JSON
 │   └── cli.py                     # comandos de terminal
+├── systemd/guardiao-restore.service
 ├── tests/
 │   ├── test_policy.py
 │   ├── test_cli.py
@@ -104,6 +113,9 @@ guardiao/
 │   ├── test_session.py
 │   ├── test_management.py
 │   ├── test_deploy.py
+│   ├── test_boot.py
+│   ├── test_history.py
+│   ├── boot_fixture.py            # estado de teste para uma VM descartável
 │   ├── ssh-lab.sh                 # cliente e servidor SSH efêmeros
 │   ├── remote.sh                  # ensaio de confirmação e interrupção da CLI
 │   ├── test_compare.py
@@ -168,6 +180,7 @@ Os exemplos usam a instalação da seção 6. As etapas 1 a 4 formam o laborató
 | 4. Rede e recuperação | [lab.sh](tests/lab.sh) exercita os filtros em dois namespaces, com cópia da política em memória. | Os cinco contadores registram tráfego e, após o prazo de reversão, a política e o ping voltam ao estado inicial. |
 | 5. Explicação e comparação | [explain.py](src/guardiao/explain.py) avalia o pacote e [comparison.py](src/guardiao/comparison.py) interpreta a cadeia exportada. | As cinco previsões coincidem com o teste de rede. Pacotes adicionais podem mudar os contadores sem gerar diferenças de política. |
 | 6. Aplicação remota | [deploy.py](src/guardiao/deploy.py) coordena as operações e [recovery.py](src/guardiao/recovery.py) recupera a versão anterior. | Outra conexão confirma. Perder a sessão ou encerrar a CLI ainda permite a reversão. |
+| 7. Reinicialização e retenção | [boot.py](src/guardiao/boot.py) confere o plano aprovado em uma rede isolada. [history.py](src/guardiao/history.py) identifica os backups elegíveis. | Uma pendência antiga nunca vira aprovação. O histórico distingue as versões protegidas e a prévia mostra os IDs a remover. |
 
 ### Etapa 1 — editar uma cópia
 
@@ -263,7 +276,7 @@ Abra um terminal na raiz do repositório. O projeto requer Python 3.10 ou superi
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y python3 python3-venv nftables iproute2 iputils-ping
+sudo apt-get install -y python3 python3-venv nftables iproute2 iputils-ping util-linux openssh-client
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
@@ -323,7 +336,19 @@ sudo bash tests/remote.sh
 
 O teste recusa uma regra que bloquearia a administração, exige uma segunda conexão para confirmar e interrompe a CLI com `SIGKILL` após a carga. O prazo do laboratório é de 12 segundos. O [guia de aplicação](docs/aplicacao.md) detalha os comandos para uma VM com console alternativo, o backup e as verificações após a recuperação.
 
+### Etapa 7 — conferir a inicialização e os backups
+
+O ensaio SSH também remove a tabela apenas no servidor descartável, testa a prévia, recupera a política aprovada e verifica a retenção. Para testar uma reinicialização real, use uma VM com console e siga o [guia do serviço](docs/inicializacao.md). Depois de instalar a CLI administrativa em `/opt/guardiao`, estes comandos fazem consultas e simulações.
+
+```bash
+sudo /opt/guardiao/bin/guardiao restore-boot --check
+sudo /opt/guardiao/bin/guardiao history
+sudo /opt/guardiao/bin/guardiao prune --keep 10
+```
+
 ## 7. Riscos técnicos e limites
+
+- **Inicialização.** Se o serviço falhar, a rede pode iniciar sem a política do Guardião. Verifique o journal após cada teste. Mantenha o console disponível, especialmente após alterar interfaces ou endereços administrativos.
 
 - **MAC e topologia.** `inet input` filtra IPv4 e IPv6 destinados ao próprio Linux. `ether saddr` vê o emissor do quadro no enlace de entrada. Após roteamento, esse endereço pode ser do roteador. Bloqueá-lo pode afetar vários clientes. Um MAC pode mudar ou ser falsificado. Confira a interface e o segmento local antes de usá-lo. A CLI confere o formato, sem inspecionar a topologia.
 - **Bridge e roteador.** Quadros que apenas atravessam uma ponte passam por `bridge forward`. Pacotes IP roteados para outro host passam por `inet forward`. O MVP cobre `inet input`. Ele não desconecta dispositivos do Wi-Fi nem filtra ARP. [Famílias e pontos de filtragem](https://netfilter.org/projects/nftables/manpage.html).

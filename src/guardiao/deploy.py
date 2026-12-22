@@ -192,5 +192,8 @@ def status() -> str:
         lines.append(f"Pendente — {change or 'nenhuma'}")
         if change:
             meta = recovery.read_json(root / change / "meta.json")
-            lines.append(f"Prazo restante — {max(0, int(meta['deadline'] - time.monotonic()))} s")
+            if meta.get("boot") != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+                lines.append("Pendência de outra inicialização — confira restore-boot --check pelo console.")
+            else:
+                lines.append(f"Prazo restante — {max(0, int(meta['deadline'] - time.monotonic()))} s")
         return "\n".join(lines)

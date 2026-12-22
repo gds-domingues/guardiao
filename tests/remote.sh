@@ -80,6 +80,8 @@ echo "OK — confirmação somente por outro transporte e plano privado."
 
 manual=$(remote "$other")
 reject "$tool rollback $first" "não corresponde"
+reject "$tool restore-boot" "pendente nesta inicialização"
+[[ $(server_exec "$cli" history) == *"$manual"$'\tpendente'* ]]
 # Um evento atrasado de um temporizador antigo deve ser inofensivo.
 server_exec /usr/bin/python3 -I -S "$state_dir/$first/recover.py" recover
 [[ $(table) == *"guardiao:$manual"* ]]
@@ -119,3 +121,26 @@ wait_restore "$last"
 [[ $(server_exec nft -sn list table inet vizinha) == "$sentinel" ]]
 server_exec "$cli" compare examples/lab.yaml --live
 echo "OK — recuperação após SIGKILL, contadores salvos e outra tabela preservada."
+
+# A confirmação veio de SSH real. Simular a perda da tabela apenas neste
+# namespace, conferindo também se a segunda execução preserva os contadores.
+server_exec nft delete table inet guardiao
+server_exec "$cli" restore-boot --check
+if table &>/dev/null; then exit 1; fi
+server_exec "$cli" restore-boot
+[[ $(table) == "$previous" ]]
+remote true
+active=$(server_exec nft -an list table inet guardiao)
+server_exec "$cli" restore-boot
+[[ $(server_exec nft -an list table inet guardiao) == "$active" ]]
+[[ $(server_exec nft -sn list table inet vizinha) == "$sentinel" ]]
+echo "OK — plano aprovado por SSH restaurado sem recriar a tabela já ativa."
+
+server_exec "$cli" history
+preview=$(server_exec "$cli" prune --keep 1)
+[[ $preview == *"$first"* && $preview == *"$manual"* && -d $state_dir/$first ]]
+server_exec "$cli" prune --keep 1 --execute
+[[ ! -e $state_dir/$first && ! -e $state_dir/$manual ]]
+[[ -d $state_dir/$last && -d $state_dir/$approved ]]
+server_exec "$cli" compare examples/lab.yaml --live
+echo "OK — prévia e limpeza preservaram a aprovada e o backup mais recente."

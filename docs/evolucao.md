@@ -45,12 +45,28 @@ No Ubuntu 24.04 em WSL 2 com systemd 255 e nftables 1.0.9, a suíte de Python pa
 | Duas alterações disputam a confirmação | A pendência bloqueia a segunda aplicação. Um ID antigo não desfaz a atual. |
 | A CLI recebe `SIGKILL` após a carga | O serviço independente recupera a última política aprovada. A tabela de outro programa permanece intacta. |
 
+## Recuperação após reinicialização
+
+**v0.4.0 implementada.** A suíte de Python passou nos 61 testes no Ubuntu 24.04 do WSL 2. Os dois laboratórios de rede também passaram. Em particular, o [ensaio SSH](../tests/remote.sh) restaurou o plano confirmado por outra conexão, preservou os contadores ao repetir o comando e manteve a aprovação e o backup mais recente após `prune --keep 1 --execute`.
+
+Para testar a unidade do systemd, uma VM QEMU 8.2.2 com KVM dentro do WSL 2 iniciou seis vezes no mesmo disco ext4, com cinco reinicializações e seis IDs de boot distintos. A VM usou Ubuntu 24.04 mínimo, Linux 6.8.0-155, Python 3.12.3, nftables 1.0.9 e systemd 255, sem placa de rede e com console serial. O [gerador de dados](../tests/boot_fixture.py) preparou o estado de teste. O kernel recebeu as regras reais. A aprovação por SSH foi exercitada separadamente no WSL.
+
+| Inicialização da VM | Resultado observado |
+| --- | --- |
+| 1. Estado vazio | `systemd-analyze verify` passou. Nenhuma tabela foi criada. Após introduzir uma pendência, o comando recusou descartá-la no mesmo boot. |
+| 2. Pendência sem aprovação | O serviço descartou a pendência e manteve a tabela ausente. A prévia do plano seguinte também deixou a rede inalterada. |
+| 3. Política aprovada | A cadeia correspondeu a `examples/lab.yaml`. Repetir a restauração reconheceu a tabela ativa. Uma mudança pendente passou a usar `examples/base.yaml`. |
+| 4. Pendência com aprovação anterior | O serviço recuperou `lab.yaml` e registrou o descarte da pendência. |
+| 5. Conflito de nome intencional | A tabela que continha a cadeia de outro programa permaneceu intacta. A unidade indicou falha e registrou o motivo no journal e em `audit.jsonl`. |
+| 6. Conflito resolvido | O serviço recuperou a aprovação. A limpeza removeu o backup mais antigo e manteve a aprovação e o último backup encerrado. |
+
+Uma unidade de teste criou `inet vizinha` com a cadeia `sentinela` antes do Guardião a cada boot. A cadeia permaneceu presente nas seis verificações. Consulte o [guia de inicialização](inicializacao.md) para repetir o teste em uma VM com console.
+
 ## Próximas versões sugeridas
 
 | Versão | Objetivo | Critério para concluir |
 | --- | --- | --- |
-| **0.4** | Recuperação após reinicialização, histórico de versões e retenção de backups | Em VM com console, reiniciar com mudança pendente e com política aprovada. Carregar apenas a última aprovada, preservar tabelas externas e registrar falhas. |
 | **0.5** | Filtragem de tráfego roteado e em bridge | Ligar dois clientes por uma ponte e depois por um roteador. Distinguir `inet input`, `bridge forward` e `inet forward`. Bloquear o tráfego selecionado sem perder o acesso ao próprio host. |
 | **0.6** | Rastreamento de conexões com conntrack e perfis restritivos | Diferenciar conexões novas, estabelecidas e relacionadas. Validar loopback, retorno TCP/UDP, mensagens necessárias de ICMPv6 e administração por nova sessão SSH. |
 
-A ordem prioriza a recuperação antes de ampliar o alcance dos bloqueios. Até a v0.4, consulte o [procedimento de diagnóstico](aplicacao.md#5-arquivos-e-diagnóstico) se o sistema for reiniciado durante uma mudança.
+A próxima etapa amplia o alcance dos bloqueios. Cada novo ponto de filtragem precisará dos mesmos testes de recuperação e preservação de tabelas externas.

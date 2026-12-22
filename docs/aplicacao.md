@@ -1,4 +1,4 @@
-# Aplicação remota na v0.3.0
+# Aplicação remota e recuperação da sessão SSH
 
 O Guardião aplica uma política temporária em `inet guardiao` e exige uma nova conexão OpenSSH para aprová-la. Durante o prazo de confirmação, o systemd mantém uma tarefa de recuperação independente da CLI.
 
@@ -13,7 +13,7 @@ sudo bash tests/remote.sh
 
 O primeiro executa a suíte de Python e os testes de tráfego. O segundo cria dois namespaces, um enlace virtual e um servidor SSH em `192.0.2.1:2222`. Se faltar o servidor, o script usa o APT para baixar e extrair pacotes do Ubuntu em uma pasta temporária. Essa preparação precisa de acesso aos repositórios do APT. O servidor escuta apenas dentro do namespace de teste e aceita a chave efêmera do cliente. O script remove as chaves, os namespaces e o estado do ensaio ao sair.
 
-O ensaio SSH usa uma janela de 12 segundos por transação e aguarda duas expirações. Ao final, deve aparecer `OK — recuperação após SIGKILL, contadores salvos e outra tabela preservada.` Uma CLI interrompida nessa etapa faz parte do teste.
+O ensaio SSH usa uma janela de 12 segundos por transação e aguarda duas expirações. Uma CLI interrompida com `SIGKILL` faz parte do teste. Na etapa seguinte, o laboratório recupera o plano aprovado e confere a limpeza dos backups. A última mensagem deve ser `OK — prévia e limpeza preservaram a aprovada e o backup mais recente.`
 
 ## 2. Preparar uma VM administrada por SSH
 
@@ -94,7 +94,7 @@ No host, o diretório `/var/lib/guardiao` tem modo `0700`. Em um namespace de te
 | `ID/meta.json` e `ID/audit.jsonl` | Dados da sessão, prazo, eventos, resultado e erros |
 | `ID/recover.py` | Cópia do recuperador usada pelo systemd |
 
-O estado aprovado persiste em disco. A v0.3.0 não instala um serviço de inicialização. Reiniciar o Linux ou encerrar o WSL interrompe os temporizadores transitórios. O ensaio requer que o sistema continue em execução. Se outra ferramenta modificar a tabela durante a janela, a recuperação pode recusar a substituição para preservar essa alteração. Nesse caso, revise a situação no console.
+No host, a aprovação persiste em disco. Reiniciar o Linux ou encerrar o WSL interrompe os temporizadores transitórios. A partir da v0.4.0, o [serviço opcional de inicialização](inicializacao.md) recupera a última aprovação e descarta pendências de outro boot. Sem o serviço, confira `restore-boot --check` pelo console. Se outra ferramenta modificar a tabela durante a janela, a recuperação pode recusar a substituição para preservar essa alteração.
 
 ```bash
 sudo /opt/guardiao/bin/guardiao pending

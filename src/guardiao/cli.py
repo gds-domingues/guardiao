@@ -5,7 +5,7 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from . import comparison, deploy, nft, readings, storage
+from . import boot, comparison, deploy, history, nft, readings, storage
 from .explain import explain
 from .policy import PROTOCOLS
 
@@ -15,6 +15,13 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--version", action="version", version="Guardião " + version("guardiao-lab"))
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("pending", help="consultar transações e plano aprovado")
+    commands.add_parser("history", help="listar as transações armazenadas")
+    cmd = commands.add_parser("restore-boot", help="restaurar a última política aprovada na inicialização")
+    cmd.add_argument("--check", action="store_true", help="validar sem alterar a rede ou as aprovações")
+    cmd = commands.add_parser("prune", help="simular a limpeza de backups concluídos")
+    cmd.add_argument("--keep", type=int, default=10, metavar="N",
+                     help="quantidade adicional a preservar, mínimo 1 (padrão 10)")
+    cmd.add_argument("--execute", action="store_true", help="excluir os backups elegíveis")
     for name, help_text in (
         ("confirm", "aprovar uma mudança por uma nova conexão SSH"),
         ("rollback", "restaurar a política anterior a uma mudança pendente"),
@@ -90,6 +97,15 @@ def main(argv=None) -> int:
     cli = parser()
     args = cli.parse_args(argv)
     try:
+        if args.command == "restore-boot":
+            print(boot.restore(check=args.check))
+            return 0
+        if args.command == "history":
+            print(history.show())
+            return 0
+        if args.command == "prune":
+            print(history.prune(keep=args.keep, execute=args.execute))
+            return 0
         if args.command == "pending":
             print(deploy.status())
             return 0

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -72,7 +73,16 @@ def write(path: Path, content: str) -> None:
 
 
 def read_json(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError(f"campo JSON duplicado em {path.name}")
+        return result
+
+    record = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    if not isinstance(record, dict):
+        raise ValueError(f"registro inválido em {path.name}")
+    return record
 
 
 def save(path: Path, record: dict) -> None:
@@ -95,7 +105,21 @@ def locked(root: Path, *, wait: bool = False):
         except BlockingIOError as exc:
             raise ValueError("outra operação está em andamento") from exc
         path = root / "state.json"
-        yield read_json(path) if path.exists() else {"approved": None, "pending": None}
+        if path.is_symlink():
+            raise ValueError("link simbólico em state.json")
+        state = read_json(path) if path.exists() else {"approved": None, "pending": None}
+        if set(state) != {"approved", "pending"}:
+            raise ValueError("campos inválidos em state.json")
+        for change in state.values():
+            if change is None:
+                continue
+            if not isinstance(change, str) or not re.fullmatch("[0-9a-f]{32}", change):
+                raise ValueError("identificador inválido em state.json")
+            if (root / change).is_symlink() or not (root / change).is_dir():
+                raise ValueError("diretório de transação ausente ou inválido em state.json")
+        if state["pending"] and state["pending"] == state["approved"]:
+            raise ValueError("transação aprovada e pendente ao mesmo tempo")
+        yield state
 
 
 def restore(root: Path, state: dict, change: str, reason: str) -> None:
@@ -103,7 +127,10 @@ def restore(root: Path, state: dict, change: str, reason: str) -> None:
     if state["pending"] != change:
         raise ValueError("identificador não corresponde à mudança pendente")
     folder = root / change
-    if read_json(folder / "meta.json")["netns"] != os.stat("/proc/self/ns/net").st_ino:
+    meta = read_json(folder / "meta.json")
+    if meta.get("boot") != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+        raise ValueError("pendência de outra inicialização, confira restore-boot --check")
+    if meta.get("netns") != os.stat("/proc/self/ns/net").st_ino:
         raise ValueError("namespace da transação mudou")
     before = (folder / "before.nft").read_text()
     current, handle = inspect_table()
@@ -153,5 +180,10 @@ if __name__ == "__main__":
         probe(transaction)
     elif sys.argv[1:] == ["recover"]:
         watchdog(transaction)
+    elif sys.argv[1:] == ["preview"]:
+        if os.stat("/proc/self/ns/net").st_ino == os.stat("/proc/1/ns/net").st_ino:
+            sys.exit("prévia sem isolamento de rede")
+        batch(sys.stdin.read())
+        print(snapshot(), end="")
     else:
         sys.exit("use a CLI do Guardião")
