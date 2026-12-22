@@ -1,0 +1,27 @@
+# Mesma LAN. Os filtros de IP deixam ARP e a descoberta de vizinhos passar.
+version: 1
+scope: bridge
+rules:
+  - id: bloqueia-ping
+    action: drop
+    iif: lan0
+    oif: lan1
+    mac: "02:00:00:00:00:10"
+    dst: 192.0.2.20
+    proto: icmp
+  - id: bloqueia-web
+    action: drop
+    iif: lan0
+    oif: lan1
+    mac: "02:00:00:00:00:10"
+    dst: 192.0.2.20
+    proto: tcp
+    dport: 8080
+  - id: bloqueia-v6
+    action: drop
+    iif: lan0
+    oif: lan1
+    mac: "02:00:00:00:00:10"
+    dst: "2001:db8:1::20"
+    proto: tcp
+    dport: 8443

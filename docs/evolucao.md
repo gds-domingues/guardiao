@@ -62,11 +62,24 @@ Para testar a unidade do systemd, uma VM QEMU 8.2.2 com KVM dentro do WSL 2 inic
 
 Uma unidade de teste criou `inet vizinha` com a cadeia `sentinela` antes do Guardião a cada boot. A cadeia permaneceu presente nas seis verificações. Consulte o [guia de inicialização](inicializacao.md) para repetir o teste em uma VM com console.
 
+## Filtragem de tráfego encaminhado
+
+**v0.5.0 implementada.** O [laboratório de encaminhamento](encaminhamento.md) diferencia o tráfego local, roteado e em ponte. A suíte de Python passou nos 76 testes no WSL 2. O teste de entrada da v0.1, o roteamento IPv4 e IPv6 e a recuperação por OpenSSH de `input` e `routed` passaram no Ubuntu 24.04 desse ambiente.
+
+O kernel do WSL 2 utilizado, Linux 6.18.58.1, estava sem `CONFIG_NF_TABLES_BRIDGE`. A criação de uma tabela de ponte em namespace isolado retornou `Operation not supported`. A validação completa usou uma VM Ubuntu 24.04, Linux 6.8.0-155, nftables 1.0.9 e systemd 255, sob QEMU/KVM dentro do WSL 2.
+
+| Cenário na VM | Evidência |
+| --- | --- |
+| Clientes separados por roteador ou ponte | Nos dois modos, ICMPv4 e TCP nas portas 8080 em IPv4 e 8443 em IPv6 foram bloqueados no sentido A para B. O ping ao equipamento, o ping IPv6 entre os clientes e os controles TCP passaram. |
+| Acesso e reversão | `tests/remote.sh routed bridge` confirmou os três escopos por SSH. O temporizador e a reversão manual recuperaram cada política de encaminhamento. A tabela vizinha e a aprovação local foram preservadas. |
+| Cinco inicializações no mesmo disco | A VM recebeu aprovações sintéticas para o ensaio de boot e recuperou as três políticas. Uma pendência da ponte foi descartada após reiniciar. Uma colisão de nome provocada no quarto boot preservou a tabela externa e afetou apenas a instância da ponte. No quinto boot, as três cadeias voltaram a corresponder aos exemplos. |
+
+As capturas de [bridge](../examples/bridge-chain.json) e [roteamento](../examples/routed-chain.json) foram exportadas antes do tráfego. Durante os ensaios, os três contadores de descarte registraram pacotes em cada topologia. Após a reversão, o ping e as tentativas TCP antes bloqueadas voltaram a alcançar o destino.
+
 ## Próximas versões sugeridas
 
 | Versão | Objetivo | Critério para concluir |
 | --- | --- | --- |
-| **0.5** | Filtragem de tráfego roteado e em bridge | Ligar dois clientes por uma ponte e depois por um roteador. Distinguir `inet input`, `bridge forward` e `inet forward`. Bloquear o tráfego selecionado sem perder o acesso ao próprio host. |
 | **0.6** | Rastreamento de conexões com conntrack e perfis restritivos | Diferenciar conexões novas, estabelecidas e relacionadas. Validar loopback, retorno TCP/UDP, mensagens necessárias de ICMPv6 e administração por nova sessão SSH. |
 
-A próxima etapa amplia o alcance dos bloqueios. Cada novo ponto de filtragem precisará dos mesmos testes de recuperação e preservação de tabelas externas.
+A próxima etapa deve testar conexões novas e existentes nos três escopos, mantendo a recuperação independente e os controles de acesso local.

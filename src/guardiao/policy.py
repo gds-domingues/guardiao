@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass, fields
 from ipaddress import IPv4Network, IPv6Network, ip_network
 
+from .recovery import target
+
 Network = IPv4Network | IPv6Network
 PROTOCOLS = ("tcp", "udp", "icmp", "icmpv6")
 
@@ -19,10 +21,11 @@ class Rule:
     dport: int | None = None
     iif: str | None = None
     mac: str | None = None
+    oif: str | None = None
 
     def covers(self, other: "Rule") -> bool:
         """Toda combinação de campos de other já casa com esta regra?"""
-        for name in ("iif", "mac", "proto", "dport"):
+        for name in ("iif", "oif", "mac", "proto", "dport"):
             value = getattr(self, name)
             if value is not None and value != getattr(other, name):
                 return False
@@ -58,7 +61,8 @@ def validate_mac(value: str) -> str:
     return value.lower()
 
 
-def parse_rule(raw: dict) -> Rule:
+def parse_rule(raw: dict, *, scope: str = "input") -> Rule:
+    target(scope)
     if not isinstance(raw, dict) or not all(isinstance(k, str) for k in raw):
         raise ValueError("esperado um mapa com campos de texto")
     unknown = set(raw) - {field.name for field in fields(Rule)}
@@ -74,7 +78,7 @@ def parse_rule(raw: dict) -> Rule:
         raise ValueError("action deve ser accept ou drop")
     if type(data.get("enabled", True)) is not bool:
         raise ValueError("enabled deve ser true ou false")
-    if not set(data).intersection({"src", "dst", "proto", "mac", "iif"}):
+    if not set(data).intersection({"src", "dst", "proto", "mac", "iif", "oif"}):
         raise ValueError("defina ao menos um filtro")
 
     proto = data.get("proto")
@@ -96,6 +100,12 @@ def parse_rule(raw: dict) -> Rule:
 
     if "iif" in data:
         data["iif"] = validate_iif(data["iif"])
+    if "oif" in data:
+        if scope == "input":
+            raise ValueError("oif só é válido em routed ou bridge")
+        data["oif"] = validate_iif(data["oif"])
+    if scope != "input" and "lo" in (data.get("iif"), data.get("oif")):
+        raise ValueError("lo não é uma porta de encaminhamento")
     if "mac" in data:
         data["mac"] = validate_mac(data["mac"])
         if data.get("iif") in (None, "lo"):
@@ -104,8 +114,10 @@ def parse_rule(raw: dict) -> Rule:
 
 
 def validate(document: dict) -> list[Rule]:
-    if not isinstance(document, dict) or set(document) != {"version", "rules"}:
-        raise ValueError("informe exatamente version e rules")
+    if not isinstance(document, dict) or set(document) - {"scope"} != {"version", "rules"}:
+        raise ValueError("informe version, rules e opcionalmente scope")
+    scope = document.get("scope", "input")
+    target(scope)
     if type(document["version"]) is not int or document["version"] != 1:
         raise ValueError("use version 1")
     if not isinstance(document["rules"], list):
@@ -113,7 +125,7 @@ def validate(document: dict) -> list[Rule]:
     rules = []
     for index, raw in enumerate(document["rules"], 1):
         try:
-            rule = parse_rule(raw)
+            rule = parse_rule(raw, scope=scope)
         except ValueError as exc:
             raise ValueError(f"regra {index} — {exc}") from exc
         for previous in rules:

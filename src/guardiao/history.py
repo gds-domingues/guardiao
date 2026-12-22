@@ -68,32 +68,32 @@ def _audit(folder: Path) -> tuple[str, list[str]]:
     return dates[0].isoformat(timespec="microseconds"), events
 
 
-def _complete(folder: Path) -> bool:
+def _complete(folder: Path, scope: str) -> bool:
     """Só considerar para exclusão backups identificáveis no formato conhecido."""
     meta = recovery.read_json(folder / "meta.json")
     counters = json.loads((folder / "counters.json").read_text(encoding="utf-8"))
     before = (folder / "before.nft").read_text(encoding="utf-8")
     marker = f'comment "guardiao:{folder.name}"'
     return (
-        meta.get("had_table") is bool(before)
+        meta.get("scope", "input") == scope and meta.get("had_table") is bool(before)
         and isinstance(meta.get("peer"), dict) and isinstance(meta.get("boot"), str)
         and (isinstance(counters, dict) and isinstance(counters.get("nftables"), list)
              if before else counters is None)
-        and (folder / "restore.nft").read_text(encoding="utf-8") == recovery.DELETE + before
+        and (folder / "restore.nft").read_text(encoding="utf-8") == recovery.delete_table(scope) + before
         and (folder / "recover.py").stat().st_size > 0
         and marker in (folder / "candidate.nft").read_text(encoding="utf-8")
         and marker in (folder / "expected.nft").read_text(encoding="utf-8")
     )
 
 
-def _entry(folder: Path, state: dict) -> Entry:
+def _entry(folder: Path, state: dict, scope: str) -> Entry:
     protected = {state["approved"]: "aprovada atual", state["pending"]: "pendente"}
     status = protected.get(folder.name)
     utc = ""
     try:
         names = _check_folder(folder)
         utc, events = _audit(folder)
-        if names != FILES or not _complete(folder):
+        if names != FILES or not _complete(folder, scope):
             raise ValueError("transação incompleta")
         if status:
             return Entry(folder, utc, status)
@@ -106,28 +106,28 @@ def _entry(folder: Path, state: dict) -> Entry:
         return Entry(folder, utc, label)
 
 
-def _entries(root: Path, state: dict) -> list[Entry]:
+def _entries(root: Path, state: dict, scope: str) -> list[Entry]:
     ids = {p.name for p in root.iterdir() if re.fullmatch("[0-9a-f]{32}", p.name)}
     ids.update(change for change in (state["approved"], state["pending"]) if change)
-    rows = [_entry(root / change, state) for change in ids]
+    rows = [_entry(root / change, state, scope) for change in ids]
     return sorted(rows, key=lambda row: (row.utc, row.folder.name), reverse=True)
 
 
-def show() -> str:
-    root, _ = deploy._context()
+def show(scope: str = "input") -> str:
+    root, _ = deploy._context(scope)
     with recovery.locked(root) as state:
-        rows = _entries(root, state)
+        rows = _entries(root, state, scope)
         lines = ["CRIAÇÃO (UTC)\tID\tESTADO"]
         lines.extend(f"{row.utc or '—'}\t{row.folder.name}\t{row.status}" for row in rows)
         return "\n".join(lines) if rows else "Nenhuma transação registrada."
 
 
-def prune(*, keep: int = 10, execute: bool = False) -> str:
+def prune(*, keep: int = 10, execute: bool = False, scope: str = "input") -> str:
     if type(keep) is not int or keep < 1:
         raise ValueError("use --keep com um inteiro de pelo menos 1")
-    root, _ = deploy._context()
+    root, _ = deploy._context(scope)
     with recovery.locked(root) as state:
-        finished = [row for row in _entries(root, state) if row.finished]
+        finished = [row for row in _entries(root, state, scope) if row.finished]
         targets = finished[keep:]
         if not targets:
             return "Nenhuma transação a remover."

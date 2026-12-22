@@ -1,10 +1,10 @@
 # Guardião
 
-Firewall de laboratório para Linux. Você descreve regras em YAML e usa a CLI em Python para validar e gerar um plano. O nftables faz a filtragem no kernel. O laboratório cria um cliente e um servidor virtuais, envia tráfego e verifica os contadores de cada decisão.
+Firewall de laboratório para Linux. Você descreve regras em YAML, usa a CLI em Python para prever as decisões e aplica a política com nftables. Os testes enviam tráfego entre máquinas virtuais ou namespaces de rede e conferem os contadores no kernel.
 
-**Guardião 0.4.0** recupera a última política aprovada após reiniciar o Linux. O serviço opcional do systemd descarta mudanças antigas sem confirmação e preserva tabelas de terceiros. A CLI também mostra o histórico e simula a limpeza de backups.
+**Guardião 0.5.0** filtra o tráfego destinado ao próprio Linux, os pacotes que ele roteia e os quadros que atravessam uma ponte Ethernet. Cada escopo tem tabela, aprovação SSH, histórico e recuperação independentes.
 
-[Aplicação por SSH](docs/aplicacao.md) · [Inicialização e backups](docs/inicializacao.md) · [Resultados dos testes](docs/evolucao.md#recuperação-após-reinicialização)
+[Bridge e roteamento](docs/encaminhamento.md) · [Aplicação por SSH](docs/aplicacao.md) · [Inicialização e backups](docs/inicializacao.md) · [Resultados dos testes](docs/evolucao.md#filtragem-de-tráfego-encaminhado)
 
 Para começar sem privilégios de administrador, experimente uma previsão e uma comparação após a [instalação](#6-instalação-e-testes). O exemplo libera TCP 8080 para `192.0.2.20` e bloqueia o restante da sub-rede.
 
@@ -21,7 +21,13 @@ A cadeia inet guardiao input corresponde ao plano.
 
 Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes do bloqueio da sub-rede. O segundo comando usa uma captura do laboratório incluída no repositório. [Veja como consultar o Linux em execução](#comparar-com-o-linux).
 
-## 1. Recursos da versão 0.4.0
+## 1. Recursos da versão 0.5.0
+
+| Destino do tráfego | `scope` no YAML | Família, tabela e cadeia | Exemplo |
+| --- | --- | --- | --- |
+| O próprio equipamento | `input` (padrão) | `inet guardiao input` | [Host](examples/lab.yaml) |
+| Outro host, via roteador | `routed` | `inet guardiao_route forward` | [Roteador](examples/routed.yaml) |
+| Outro dispositivo na mesma LAN, via ponte | `bridge` | `bridge guardiao_bridge forward` | [Ponte](examples/bridge.yaml) |
 
 | Disponível agora | Como experimentar |
 | --- | --- |
@@ -39,9 +45,9 @@ Troque a origem por `192.0.2.20`. A regra `libera-admin` passa a decidir antes d
 | Consultar o histórico por data UTC, identificador e estado | `history` |
 | Manter versões adicionais à aprovada e à pendente | `prune --keep 10` simula a limpeza. `--execute` efetiva a exclusão |
 
-O Guardião protege a entrada IP do próprio host com bloqueios seletivos. Uma regra habilitada no YAML entra no plano. `apply` altera o firewall do Linux no namespace em que for executado. A aprovação exige outra conexão SSH. A instalação com `pip` deixa a ativação do serviço de inicialização a cargo do administrador.
+Um arquivo descreve um único escopo. Os arquivos antigos continuam usando `input`. `apply` altera o firewall do Linux no namespace em que for executado. A aprovação exige outra conexão SSH. A instalação com `pip` deixa a ativação dos serviços de inicialização a cargo do administrador.
 
-O [roteiro de evolução](docs/evolucao.md) propõe filtragem em bridge e políticas com estado de conexão para as próximas versões.
+O [roteiro de evolução](docs/evolucao.md) propõe rastreamento do estado das conexões para a v0.6.
 
 ## 2. Arquitetura e fluxo de um pacote
 
@@ -54,9 +60,14 @@ flowchart TD
     P --> B[compare]
     T -->|JSON da cadeia| B
     P --> C[Verificação no servidor de teste]
-    C --> T[Tabela inet guardiao]
-    A[Pacote destinado ao servidor] --> T
-    T --> I{Primeira regra aplicável em input}
+    C --> T[Tabela do escopo]
+    A[Tráfego destinado ao Linux] --> H[inet input]
+    R[Pacote roteado] --> F[inet forward]
+    L[Quadro atravessando a ponte] --> B2[bridge forward]
+    H --> I{Primeira regra aplicável}
+    F --> I
+    B2 --> I
+    T --> I
     I -->|accept| OK[Contar e aceitar nesta cadeia]
     I -->|drop| L[Registrar até o limite do log]
     L --> D[Contar e descartar sempre]
@@ -81,10 +92,15 @@ guardiao/
 ├── .github/workflows/tests.yml    # testes da CLI no GitHub
 ├── docs/
 │   ├── aplicacao.md               # operação por SSH e recuperação
+│   ├── encaminhamento.md          # bridge, roteamento e testes entre clientes
 │   ├── inicializacao.md           # instalação do serviço, diagnóstico e retenção
 │   └── evolucao.md                # critérios para versões futuras
 ├── examples/
 │   ├── base.yaml                  # política vazia para iniciar
+│   ├── bridge.yaml                # ponte Ethernet
+│   ├── bridge-chain.json          # cadeia capturada na ponte
+│   ├── routed.yaml                # roteamento entre duas redes
+│   ├── routed-chain.json          # cadeia capturada no roteador
 │   ├── lab.yaml                   # cenário com seis regras
 │   ├── ssh.yaml                   # exceção administrativa de exemplo
 │   ├── chain.json                 # amostra de regra com contador
@@ -106,6 +122,7 @@ guardiao/
 │   ├── readings.py                # leitura dos dois formatos JSON
 │   └── cli.py                     # comandos de terminal
 ├── systemd/guardiao-restore.service
+├── systemd/guardiao-restore@.service
 ├── tests/
 │   ├── test_policy.py
 │   ├── test_cli.py
@@ -115,6 +132,9 @@ guardiao/
 │   ├── test_deploy.py
 │   ├── test_boot.py
 │   ├── test_history.py
+│   ├── test_forward.py
+│   ├── test_forward_readings.py
+│   ├── forward.sh                 # dois clientes e um roteador ou uma ponte
 │   ├── boot_fixture.py            # estado de teste para uma VM descartável
 │   ├── ssh-lab.sh                 # cliente e servidor SSH efêmeros
 │   ├── remote.sh                  # ensaio de confirmação e interrupção da CLI
@@ -160,11 +180,13 @@ Use [lab.yaml](examples/lab.yaml) para os testes. O arquivo completo acrescenta 
 | Campo | Regra de validação |
 | --- | --- |
 | `version` e `rules` | Versão inteira 1 e lista ordenada. A ordem define a precedência. |
+| `scope` | Opcional, um de `input`, `routed` ou `bridge` por arquivo. |
 | `id` | Único, até 32 caracteres. Começa por letra minúscula ASCII e admite também dígitos, `_` e `-`. |
 | `action` e `enabled` | Ação obrigatória `accept` ou `drop`. Use `enabled: false` para desligar. O padrão é `true`. |
 | `src` e `dst` | Endereço ou CIDR. Origem e destino precisam ser da mesma família. Use `192.0.2.0/24` para a rede e `192.0.2.10` para o host. |
 | `proto` e `dport` | `tcp`, `udp`, `icmp` ou `icmpv6`. Porta inteira decimal de 1 a 65535 só com TCP ou UDP. |
 | `iif` e `mac` | Interface de entrada e MAC unicast de origem no enlace local. Informe a interface ao filtrar por MAC. |
+| `oif` | Interface de saída, opcional nos escopos `routed` e `bridge`. |
 
 Os campos presentes devem coincidir juntos. Cada regra precisa de ao menos um filtro. O validador rejeita chaves repetidas, campos desconhecidos e regras habilitadas inteiramente cobertas por uma regra anterior. Inverter as duas primeiras regras do exemplo torna a exceção inalcançável. Sobreposições parciais e a cobertura pela soma de várias regras exigem revisão humana.
 
@@ -181,6 +203,7 @@ Os exemplos usam a instalação da seção 6. As etapas 1 a 4 formam o laborató
 | 5. Explicação e comparação | [explain.py](src/guardiao/explain.py) avalia o pacote e [comparison.py](src/guardiao/comparison.py) interpreta a cadeia exportada. | As cinco previsões coincidem com o teste de rede. Pacotes adicionais podem mudar os contadores sem gerar diferenças de política. |
 | 6. Aplicação remota | [deploy.py](src/guardiao/deploy.py) coordena as operações e [recovery.py](src/guardiao/recovery.py) recupera a versão anterior. | Outra conexão confirma. Perder a sessão ou encerrar a CLI ainda permite a reversão. |
 | 7. Reinicialização e retenção | [boot.py](src/guardiao/boot.py) confere o plano aprovado em uma rede isolada. [history.py](src/guardiao/history.py) identifica os backups elegíveis. | Uma pendência antiga nunca vira aprovação. O histórico distingue as versões protegidas e a prévia mostra os IDs a remover. |
+| 8. Encaminhamento | [forward.sh](tests/forward.sh) verifica o mesmo fluxo em duas topologias. | O bloqueio entre clientes preserva o acesso ao próprio equipamento. A reversão recupera a comunicação anterior. |
 
 ### Etapa 1 — editar uma cópia
 
@@ -242,7 +265,7 @@ Use dois IPs individuais da mesma família. Informe `--dport` para TCP e UDP. Pa
 
 ### Comparar com o Linux
 
-O comando `compare` lê a cadeia `inet guardiao input`. Para observar uma divergência sem alterar o firewall, compare a captura com uma cópia do YAML sem a exceção do administrador.
+O comando `compare` lê a cadeia do escopo do YAML. Para observar uma divergência sem alterar o firewall, compare a captura com uma cópia do YAML sem a exceção do administrador.
 
 ```bash
 mkdir -p local
@@ -346,12 +369,24 @@ sudo /opt/guardiao/bin/guardiao history
 sudo /opt/guardiao/bin/guardiao prune --keep 10
 ```
 
+### Etapa 8 — testar roteamento e bridge
+
+Use as duas capturas mesmo sem privilégios de administrador. Elas foram exportadas antes do tráfego de teste.
+
+```bash
+guardiao compare examples/routed.yaml examples/routed-chain.json
+guardiao compare examples/bridge.yaml examples/bridge-chain.json
+guardiao explain examples/bridge.yaml --src 192.0.2.10 --dst 192.0.2.20 --proto tcp --dport 8080 --iif lan0 --oif lan1 --mac 02:00:00:00:00:10
+```
+
+Para testar tráfego real, execute `sudo bash tests/forward.sh routed` e, em um kernel com `CONFIG_NF_TABLES_BRIDGE`, `sudo bash tests/forward.sh bridge`. O [guia do laboratório](docs/encaminhamento.md) explica as duas topologias, os resultados esperados e a limitação encontrada no WSL 2.
+
 ## 7. Riscos técnicos e limites
 
 - **Inicialização.** Se o serviço falhar, a rede pode iniciar sem a política do Guardião. Verifique o journal após cada teste. Mantenha o console disponível, especialmente após alterar interfaces ou endereços administrativos.
 
 - **MAC e topologia.** `inet input` filtra IPv4 e IPv6 destinados ao próprio Linux. `ether saddr` vê o emissor do quadro no enlace de entrada. Após roteamento, esse endereço pode ser do roteador. Bloqueá-lo pode afetar vários clientes. Um MAC pode mudar ou ser falsificado. Confira a interface e o segmento local antes de usá-lo. A CLI confere o formato, sem inspecionar a topologia.
-- **Bridge e roteador.** Quadros que apenas atravessam uma ponte passam por `bridge forward`. Pacotes IP roteados para outro host passam por `inet forward`. O MVP cobre `inet input`. Ele não desconecta dispositivos do Wi-Fi nem filtra ARP. [Famílias e pontos de filtragem](https://netfilter.org/projects/nftables/manpage.html).
+- **Bridge e roteador.** A CLI opera sobre uma topologia já configurada. Uma regra de ponte baseada apenas em interface ou MAC pode atingir ARP. Selecione também protocolo ou endereço IP quando quiser limitar o alcance. [Famílias e pontos de filtragem](https://netfilter.org/projects/nftables/manpage.html).
 - **SSH.** A aplicação requer console alternativo, rota de retorno compatível e OpenSSH. A reversão depende do kernel e do systemd em execução. O teste de tráfego usa um temporizador simples de 15 s. O ensaio SSH usa o serviço de recuperação real. [Diagnóstico e limites](docs/aplicacao.md#5-arquivos-e-diagnóstico).
 - **Outros firewalls.** Inspecione UFW, firewalld e regras de contêineres antes de combinar políticas. Evite a limpeza global do conjunto de regras. A ordem entre cadeias de mesma prioridade não é garantida.
 - **IPv6 e disponibilidade.** Restringir todo ICMPv6 pode impedir descoberta de vizinhos e sinalização de MTU. Mantenha o teste de IPv6 restrito a TCP 8443.

@@ -1,20 +1,20 @@
-"""Comparar a cadeia de entrada com o plano, sem aplicar mudanças."""
+"""Comparar a cadeia selecionada com o plano, sem aplicar mudanças."""
 
 import json
 import subprocess
 from difflib import unified_diff
 from ipaddress import ip_network
 
-from . import nft
+from . import nft, recovery
 from .policy import Rule, validate_iif, validate_mac
 
-COMMAND = ("nft", "-j", "list", "chain", "inet", "guardiao", "input")
 PROTOCOLS = {"1": "icmp", "6": "tcp", "17": "udp", "ipv6-icmp": "58", "icmpv6": "58"}
 
 
-def read_live() -> str:
+def read_live(scope: str = "input") -> str:
+    command = ("nft", "-j", "list", "chain", *recovery.target(scope))
     try:
-        result = subprocess.run(COMMAND, capture_output=True, text=True, timeout=10)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
     except FileNotFoundError as exc:
         raise ValueError("nft não encontrado. Use Linux com nftables ou forneça o JSON da cadeia.") from exc
     except subprocess.TimeoutExpired as exc:
@@ -42,8 +42,9 @@ def _condition(match: dict) -> str:
     if set(match) != {"op", "left", "right"} or match["op"] != "==":
         raise ValueError
     left, right = match["left"], match["right"]
-    if left == {"meta": {"key": "iifname"}}:
-        return f'iifname "{validate_iif(right)}"'
+    for field in ("iifname", "oifname"):
+        if left == {"meta": {"key": field}}:
+            return f'{field} "{validate_iif(right)}"'
     if left == {"meta": {"key": "l4proto"}}:
         proto = PROTOCOLS.get(str(right), str(right))
         if proto in ("tcp", "udp", "icmp", "58"):
@@ -58,6 +59,10 @@ def _condition(match: dict) -> str:
             return f"{proto} {field} {_address(proto, right)}"
         if proto == "ether" and field == "saddr":
             return f"ether saddr {validate_mac(right)}"
+        if proto == "ether" and field == "type":
+            family = {"2048": "ip", "34525": "ip6"}.get(str(right), right)
+            if family in ("ip", "ip6"):
+                return f"ether type {family}"
         if proto in ("tcp", "udp") and field == "dport" and type(right) is int:
             return f"{proto} dport {right}"
     raise ValueError
@@ -92,9 +97,11 @@ def _unique_object(pairs: list[tuple]) -> dict:
     return obj
 
 
-def _active(data: dict) -> list[str]:
+def _active(data: dict, scope: str) -> list[str]:
+    target = recovery.target(scope)
+    label = " ".join(target)
     if not isinstance(data, dict) or not isinstance(data.get("nftables"), list):
-        raise ValueError("esperado JSON de nft -j list chain inet guardiao input")
+        raise ValueError(f"esperado JSON de nft -j list chain {label}")
     chain = None
     lines = []
     unknown = []
@@ -107,14 +114,14 @@ def _active(data: dict) -> list[str]:
         if not isinstance(obj, dict):
             raise ValueError(f"objeto {kind} inválido")
         name = obj.get("name" if kind == "chain" else "chain")
-        scope = obj.get("family"), obj.get("table"), name
-        if not all(isinstance(field, str) and field for field in scope):
+        location = obj.get("family"), obj.get("table"), name
+        if not all(isinstance(field, str) and field for field in location):
             raise ValueError(f"identificação incompleta do objeto {kind}")
-        if scope != ("inet", "guardiao", "input"):
+        if location != target:
             continue
         if kind == "chain":
             if chain is not None:
-                raise ValueError("cadeia inet guardiao input duplicada")
+                raise ValueError(f"cadeia {label} duplicada")
             chain = obj
             continue
         expr = obj.get("expr")
@@ -131,7 +138,7 @@ def _active(data: dict) -> list[str]:
         lines.append(" ".join(tokens))
 
     if chain is None:
-        raise ValueError("cadeia inet guardiao input ausente no JSON")
+        raise ValueError(f"cadeia {label} ausente no JSON")
     if unknown:
         raise ValueError("comparação inconclusiva, expressão desconhecida ou inválida\n" + "\n".join(unknown))
     if not all(isinstance(chain.get(k), str) for k in ("type", "hook", "policy")) or (
@@ -145,15 +152,17 @@ def _active(data: dict) -> list[str]:
 def _canonical(line: str) -> str:
     # O nft pode omitir a família implícita do ICMP ao exportar a cadeia.
     return (line.replace("meta nfproto ipv4 meta l4proto icmp", "meta l4proto icmp")
-                .replace("meta nfproto ipv6 meta l4proto 58", "meta l4proto 58"))
+                .replace("meta nfproto ipv6 meta l4proto 58", "meta l4proto 58")
+                .replace("ether type ip meta l4proto icmp", "meta l4proto icmp")
+                .replace("ether type ip6 meta l4proto 58", "meta l4proto 58"))
 
 
-def compare(rules: list[Rule], data: str) -> str:
+def compare(rules: list[Rule], data: str, *, scope: str = "input") -> str:
     try:
-        active = _active(json.loads(data, object_pairs_hook=_unique_object))
+        active = _active(json.loads(data, object_pairs_hook=_unique_object), scope)
     except json.JSONDecodeError as exc:
         raise ValueError(f"JSON inválido na linha {exc.lineno}, coluna {exc.colno}") from exc
-    planned = [nft.CHAIN, *nft.instructions(rules)]
+    planned = [nft.chain(scope), *nft.instructions(rules, scope=scope)]
     return "\n".join(unified_diff(
         [_canonical(line) for line in active],
         [_canonical(line) for line in planned],

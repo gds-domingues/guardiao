@@ -1,6 +1,6 @@
 # Aplicação remota e recuperação da sessão SSH
 
-O Guardião aplica uma política temporária em `inet guardiao` e exige uma nova conexão OpenSSH para aprová-la. Durante o prazo de confirmação, o systemd mantém uma tarefa de recuperação independente da CLI.
+Este guia usa `input`, o escopo padrão da tabela `inet guardiao`. O Guardião aplica uma política temporária e exige uma nova conexão OpenSSH para aprová-la. Durante o prazo de confirmação, o systemd mantém uma tarefa de recuperação independente da CLI. Para administrar os escopos `routed` e `bridge`, veja o [guia de encaminhamento](encaminhamento.md).
 
 ## 1. Reproduzir o ensaio sem tocar na rede principal
 
@@ -76,7 +76,7 @@ sudo /opt/guardiao/bin/guardiao rollback ID_DA_TRANSACAO
 
 - **Sessão real.** A CLI compara [SSH_CONNECTION](https://man.openbsd.org/ssh.1#SSH_CONNECTION) com um socket TCP estabelecido de um processo OpenSSH ancestral. Usa os [descritores](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) e o [instante de criação do processo](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html). Um canal multiplexado na conexão antiga não serve para confirmar.
 - **Caminho administrativo.** A origem precisa pertencer ao IP ou CIDR fornecido. O Guardião simula o cliente real e verifica a rota de retorno pela interface declarada. Redes assimétricas podem ser recusadas. Uma faixa CIDR não comprova acesso para todos os seus endereços. A confirmação exige os mesmos IPs e porta do servidor, nova porta do cliente e transporte iniciado após a carga.
-- **Exclusividade.** Um bloqueio de arquivo serializa as operações e há no máximo uma alteração pendente por contexto. Uma tabela preexistente precisa corresponder ao último plano aprovado, inclusive ao marcador do Guardião. Uma tabela criada manualmente ou pela v0.2 sem esse registro é recusada.
+- **Exclusividade.** Um bloqueio de arquivo serializa as operações e há no máximo uma alteração pendente por escopo em cada namespace. Uma tabela preexistente precisa corresponder ao último plano aprovado, inclusive ao marcador do Guardião. Uma tabela criada manualmente ou pela v0.2 sem esse registro é recusada.
 - **Validação e troca.** O [nftables](https://netfilter.org/projects/nftables/manpage.html) verifica a proposta com `--check`. Em uma rede descartável, o Guardião carrega a proposta, verifica a restauração, executa a restauração e compara o resultado com o backup. A operação efetiva usa um único lote, com exclusão pelo identificador da tabela anterior quando necessário.
 - **Recuperação independente.** O [temporizador do systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html) precisa estar ativo antes da carga. Ele chama uma cópia privada do recuperador com o Python do sistema. Em uma rede nomeada, [NetworkNamespacePath](https://man7.org/linux/man-pages/man5/systemd.exec.5.html) vincula o serviço ao namespace correto.
 

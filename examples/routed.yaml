@@ -1,0 +1,27 @@
+# Dois segmentos IP. O Linux encaminha de lan0 para lan1.
+version: 1
+scope: routed
+rules:
+  - id: bloqueia-ping
+    action: drop
+    iif: lan0
+    oif: lan1
+    src: 192.0.2.10
+    dst: 198.51.100.20
+    proto: icmp
+  - id: bloqueia-web
+    action: drop
+    iif: lan0
+    oif: lan1
+    src: 192.0.2.0/24
+    dst: 198.51.100.20
+    proto: tcp
+    dport: 8080
+  - id: bloqueia-v6
+    action: drop
+    iif: lan0
+    oif: lan1
+    src: "2001:db8:1::/64"
+    dst: "2001:db8:2::20"
+    proto: tcp
+    dport: 8443

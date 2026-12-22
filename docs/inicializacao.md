@@ -1,6 +1,6 @@
 # Inicialização, histórico e backups
 
-A v0.4.0 inclui um [serviço opcional do systemd](../systemd/guardiao-restore.service). A cada inicialização ele consulta `/var/lib/guardiao/state.json` e considera apenas a transação indicada por `approved`. A data dos arquivos não decide qual versão será usada.
+Desde a v0.4.0, o [serviço opcional do systemd](../systemd/guardiao-restore.service) recupera a política de entrada. A cada inicialização ele consulta `/var/lib/guardiao/state.json` e considera apenas a transação indicada por `approved`. A data dos arquivos não decide qual versão será usada.
 
 ## Instalar em uma VM de laboratório
 
@@ -25,6 +25,22 @@ sudo systemctl enable guardiao-restore.service
 ```
 
 A ativação vale para a próxima inicialização. A unidade pede [network-pre.target](https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html#network-pre.target) e executa antes desse ponto, após os sistemas de arquivos locais e após `nftables.service` caso ele também esteja agendado. O serviço executa uma vez. **Uma falha não impede a rede de subir.** Outro gerenciador ainda pode modificar o firewall depois. Verifique o resultado pelo console.
+
+## Serviços de encaminhamento
+
+Na v0.5.0, o [modelo de unidade](../systemd/guardiao-restore@.service) permite habilitar a recuperação de cada escopo de encaminhamento separadamente. O escopo `routed` usa `/var/lib/guardiao/routed` e `bridge` usa `/var/lib/guardiao/bridge`. Cada pasta tem seu próprio `state.json`, histórico, bloqueio e auditoria. A unidade original continua responsável por `input`.
+
+Após confirmar uma política de roteamento e conferir o console alternativo, instale o modelo e habilite a instância correspondente.
+
+```bash
+sudo install -o root -g root -m 0644 systemd/guardiao-restore@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemd-analyze verify guardiao-restore@routed.service
+sudo /opt/guardiao/bin/guardiao restore-boot --scope routed --check
+sudo systemctl enable guardiao-restore@routed.service
+```
+
+Para a ponte, use `bridge` no lugar de `routed` nos três últimos comandos. Habilite apenas os escopos que utilizar. Confira `sudo journalctl -b -u guardiao-restore@bridge.service --no-pager` para diagnosticar a ponte. Uma falha numa instância não impede a restauração das demais. Veja os [testes de tráfego](encaminhamento.md).
 
 ## Como a decisão é tomada
 

@@ -4,16 +4,19 @@ import json
 import re
 from datetime import datetime, timezone
 
+from . import recovery
+
 RULE_ID = r"[a-z][a-z0-9_-]{0,31}"
 
 
-def counters(stream):
+def counters(stream, *, scope="input"):
+    target = recovery.target(scope)
     data = json.load(stream)
     if not isinstance(data, dict) or not isinstance(data.get("nftables"), list):
-        raise ValueError("esperado JSON de nft -j list chain inet guardiao input")
+        raise ValueError(f"esperado JSON de nft -j list chain {' '.join(target)}")
     for item in data["nftables"]:
         rule = item.get("rule", {})
-        if (rule.get("family"), rule.get("table"), rule.get("chain")) != ("inet", "guardiao", "input"):
+        if (rule.get("family"), rule.get("table"), rule.get("chain")) != target:
             continue
         name = rule.get("comment", "")
         if not re.fullmatch(RULE_ID, name):
@@ -25,13 +28,16 @@ def counters(stream):
             yield name, action, counter["packets"], counter["bytes"]
 
 
-def events(stream):
+def events(stream, *, scope="input"):
+    recovery.target(scope)
+    tag = "guardiao:" if scope == "input" else f"guardiao:{scope}:"
+    pattern = re.compile(rf"{re.escape(tag)}({RULE_ID}) ")
     for line in stream:
         entry = json.loads(line)
         message = entry.get("MESSAGE")
         if not isinstance(message, str):
             continue
-        prefix = re.match(rf"guardiao:({RULE_ID}) ", message)
+        prefix = pattern.match(message)
         if not prefix:
             continue
         # Uma mensagem ICMP pode conter um pacote original entre colchetes.
@@ -43,13 +49,13 @@ def events(stream):
                data.get("DPT", "-"), "drop", prefix[1])
 
 
-def show(command, stream):
+def show(command, stream, *, scope="input"):
     if command == "status":
         print("REGRA\tAÇÃO\tPACOTES\tBYTES")
-        rows = counters(stream)
+        rows = counters(stream, scope=scope)
     else:
         print("DATA UTC\tORIGEM\tDESTINO\tPROTO\tPORTA\tAÇÃO\tREGRA")
-        rows = events(stream)
+        rows = events(stream, scope=scope)
     try:
         for row in rows:
             print(*row, sep="\t")

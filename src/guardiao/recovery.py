@@ -11,8 +11,26 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 NFT = "/usr/sbin/nft"
-TABLE = ("inet", "guardiao")
-DELETE = "delete table inet guardiao\n"
+# A cópia privada deste módulo deve funcionar sem importar o pacote.
+TARGETS = {
+    "input": ("inet", "guardiao", "input"),
+    "routed": ("inet", "guardiao_route", "forward"),
+    "bridge": ("bridge", "guardiao_bridge", "forward"),
+}
+
+
+def target(scope: str = "input") -> tuple[str, str, str]:
+    if not isinstance(scope, str) or scope not in TARGETS:
+        raise ValueError("scope deve ser input, routed ou bridge")
+    return TARGETS[scope]
+
+
+def delete_table(scope: str = "input") -> str:
+    family, table, _ = target(scope)
+    return f"delete table {family} {table}\n"
+
+
+DELETE = delete_table()
 
 
 def run(*args: str, data: str = "", timeout: int = 10) -> str:
@@ -31,27 +49,29 @@ def batch(script: str, *, check: bool = False) -> None:
     run(NFT, *flags, "-f", "-", data=script)
 
 
-def inspect_table() -> tuple[str, int | None]:
+def inspect_table(scope: str = "input") -> tuple[str, int | None]:
     """Distinguir ausência de erro e vincular a exclusão à instância da tabela."""
+    selected = target(scope)[:2]
     objects = json.loads(run(NFT, "-j", "list", "tables"))["nftables"]
     for entry in objects:
         table = entry.get("table", {})
-        if (table.get("family"), table.get("name")) == TABLE:
+        if (table.get("family"), table.get("name")) == selected:
             handle = table.get("handle")
             if type(handle) is not int or handle <= 0:
                 raise ValueError("o nft não identificou a instância da tabela")
-            return run(NFT, "-n", "-s", "list", "table", *TABLE), handle
+            return run(NFT, "-n", "-s", "list", "table", *selected), handle
     return "", None
 
 
-def snapshot() -> str:
-    return inspect_table()[0]
+def snapshot(scope: str = "input") -> str:
+    return inspect_table(scope)[0]
 
 
-def replace_table(handle: int | None, script: str) -> str:
+def replace_table(handle: int | None, script: str, scope: str = "input") -> str:
+    family = target(scope)[0]
     if handle is None:
         return script
-    return f"delete table inet handle {handle}\n" + script
+    return f"delete table {family} handle {handle}\n" + script
 
 
 def write(path: Path, content: str) -> None:
@@ -122,27 +142,29 @@ def locked(root: Path, *, wait: bool = False):
         yield state
 
 
-def restore(root: Path, state: dict, change: str, reason: str) -> None:
+def restore(root: Path, state: dict, change: str, reason: str, scope: str = "input") -> None:
     """Chamado com o lock adquirido. Nunca desfazer uma transação diferente."""
     if state["pending"] != change:
         raise ValueError("identificador não corresponde à mudança pendente")
     folder = root / change
     meta = read_json(folder / "meta.json")
+    if meta.get("scope", "input") != scope:
+        raise ValueError("escopo da transação divergente")
     if meta.get("boot") != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
         raise ValueError("pendência de outra inicialização, confira restore-boot --check")
     if meta.get("netns") != os.stat("/proc/self/ns/net").st_ino:
         raise ValueError("namespace da transação mudou")
     before = (folder / "before.nft").read_text()
-    current, handle = inspect_table()
+    current, handle = inspect_table(scope)
     if current != before:
         if current != (folder / "expected.nft").read_text():
             raise ValueError("tabela alterada externamente, recuperação requer o console")
-        script = replace_table(handle, before)
+        script = replace_table(handle, before, scope)
         batch(script, check=True)
-        if inspect_table() != (current, handle):
+        if inspect_table(scope) != (current, handle):
             raise ValueError("a tabela mudou durante a recuperação")
         batch(script)
-    if snapshot() != before:
+    if snapshot(scope) != before:
         raise ValueError("o resultado da reversão diverge do backup")
     save(root / "state.json", state | {"pending": None})
     audit(folder, "restored", reason)
@@ -150,24 +172,26 @@ def restore(root: Path, state: dict, change: str, reason: str) -> None:
 
 def probe(folder: Path) -> None:
     """Ensaiar a restauração com a candidata realmente instalada em uma rede descartável."""
-    if read_json(folder / "meta.json")["netns"] == os.stat("/proc/self/ns/net").st_ino:
+    meta = read_json(folder / "meta.json")
+    scope = meta.get("scope", "input")
+    if meta["netns"] == os.stat("/proc/self/ns/net").st_ino:
         raise ValueError("a rede do ensaio não foi isolada")
     batch((folder / "candidate.nft").read_text())
-    expected = snapshot()
+    expected = snapshot(scope)
     script = (folder / "restore.nft").read_text()
     batch(script, check=True)
     batch(script)
-    if not expected or snapshot() != (folder / "before.nft").read_text():
+    if not expected or snapshot(scope) != (folder / "before.nft").read_text():
         raise ValueError("o ensaio da reversão não reproduziu a política anterior")
     print(expected, end="")
 
 
-def watchdog(folder: Path) -> None:
+def watchdog(folder: Path, scope: str = "input") -> None:
     with locked(folder.parent, wait=True) as state:
         if state["pending"] != folder.name:
             return
         try:
-            restore(folder.parent, state, folder.name, "prazo expirado")
+            restore(folder.parent, state, folder.name, "prazo expirado", scope)
         except Exception as exc:
             audit(folder, "recovery-error", str(exc))
             raise
@@ -178,12 +202,13 @@ if __name__ == "__main__":
     transaction = Path(__file__).resolve().parent
     if sys.argv[1:] == ["probe"]:
         probe(transaction)
-    elif sys.argv[1:] == ["recover"]:
-        watchdog(transaction)
-    elif sys.argv[1:] == ["preview"]:
+    elif sys.argv[1:2] == ["recover"] and len(sys.argv) in (2, 3):
+        watchdog(transaction, sys.argv[2] if len(sys.argv) == 3 else "input")
+    elif sys.argv[1:2] == ["preview"] and len(sys.argv) == 3:
+        target(sys.argv[2])
         if os.stat("/proc/self/ns/net").st_ino == os.stat("/proc/1/ns/net").st_ino:
             sys.exit("prévia sem isolamento de rede")
         batch(sys.stdin.read())
-        print(snapshot(), end="")
+        print(snapshot(sys.argv[2]), end="")
     else:
         sys.exit("use a CLI do Guardião")

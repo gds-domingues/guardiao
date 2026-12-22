@@ -21,3 +21,4 @@ jobs:
       - run: bash -n tests/run.sh
       - run: bash -n tests/ssh-lab.sh
       - run: bash -n tests/remote.sh
+      - run: bash -n tests/forward.sh

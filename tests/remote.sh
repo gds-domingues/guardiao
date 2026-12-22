@@ -2,9 +2,12 @@
 # Executar na raiz do projeto com sudo bash tests/remote.sh.
 set -euo pipefail
 source tests/ssh-lab.sh
+for mode in "$@"; do
+    [[ $mode == routed || $mode == bridge ]] || { echo "Use routed ou bridge." >&2; exit 2; }
+done
 cleanup() {
     if [[ -n ${state_dir:-} && $state_dir == "/run/guardiao-$server-$inode" ]]; then
-        for folder in "$state_dir"/*; do
+        for folder in "$state_dir"/* "$state_dir"/{bridge,routed}/*; do
             if [[ -d $folder && ${folder##*/} =~ ^[a-f0-9]{32}$ ]]; then
                 systemctl stop "guardiao-rollback-${folder##*/}.timer" 2>/dev/null || true
             fi
@@ -144,3 +147,46 @@ server_exec "$cli" prune --keep 1 --execute
 [[ -d $state_dir/$last && -d $state_dir/$approved ]]
 server_exec "$cli" compare examples/lab.yaml --live
 echo "OK — prévia e limpeza preservaram a aprovada e o backup mais recente."
+
+# Repetir a aplicação em tabelas de encaminhamento escolhidas pelo laboratório.
+# TCP 2222 em forward não deve impedir a conexão de administração local.
+for mode in "$@"; do
+    family=inet
+    name=guardiao_route
+    if [[ $mode == bridge ]]; then
+        family=bridge
+        name=guardiao_bridge
+    fi
+    printf -v example '%q' "$PWD/examples/$mode.yaml"
+    scoped="$tool apply $example $flags"
+    printf 'scope: %s\n' "$mode" > "$lab/$mode.yaml"
+    cat "$lab/risk.yaml" >> "$lab/$mode.yaml"
+    alternative="$tool apply $lab/$mode.yaml $flags"
+
+    server_exec nft add table "$family" "$name"
+    reject "$scoped" "última política aprovada"
+    server_exec nft delete table "$family" "$name"
+    accepted=$(remote "$scoped")
+    reject "$tool confirm $accepted" "não corresponde"
+    remote "$tool confirm $accepted --scope $mode"
+    server_exec "$cli" compare "examples/$mode.yaml" --live
+    old=$(server_exec nft -sn list table "$family" "$name")
+
+    temp=$(remote "$alternative")
+    remote true
+    server_exec "$cli" rollback "$temp" --scope "$mode"
+    [[ $(server_exec nft -sn list table "$family" "$name") == "$old" ]]
+    timed=$(remote "$alternative")
+    wait_restore "$mode/$timed"
+    [[ $(server_exec nft -sn list table "$family" "$name") == "$old" ]]
+    server_exec nft delete table "$family" "$name"
+    server_exec "$cli" restore-boot --scope "$mode" --check
+    server_exec "$cli" restore-boot --scope "$mode"
+    server_exec "$cli" compare "examples/$mode.yaml" --live
+    [[ $(server_exec "$cli" history --scope "$mode") == *"$accepted"$'\taprovada atual'* ]]
+    server_exec "$cli" prune --scope "$mode" --keep 1 --execute
+    [[ -d $state_dir/$mode/$accepted && -d $state_dir/$mode/$timed && ! -e $state_dir/$mode/$temp ]]
+    [[ $(table) == "$previous" && -d $state_dir/$approved && -d $state_dir/$last ]]
+    [[ $(server_exec nft -sn list table inet vizinha) == "$sentinel" ]]
+    echo "OK — $mode, confirmação SSH, reversão manual e por prazo, boot e histórico independentes."
+done

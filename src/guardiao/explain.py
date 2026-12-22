@@ -1,7 +1,8 @@
-"""Explicar a decisão prevista pela cadeia de entrada descrita no YAML."""
+"""Explicar a decisão prevista pela cadeia selecionada no YAML."""
 
 from ipaddress import IPv4Address, IPv6Address, ip_address
 
+from . import recovery
 from .policy import PROTOCOLS, Rule, validate_iif, validate_mac
 
 
@@ -16,9 +17,10 @@ def _host(value: str, field: str) -> IPv4Address | IPv6Address:
 
 def explain(
     rules: list[Rule], *, src: str, dst: str, proto: str, dport: int | None = None,
-    iif: str | None = None, mac: str | None = None,
+    iif: str | None = None, oif: str | None = None, mac: str | None = None, scope: str = "input",
 ) -> str:
     """Percorrer as regras habilitadas até a primeira decisão ou incerteza."""
+    target = recovery.target(scope)
     source = _host(src, "--src")
     destination = _host(dst, "--dst")
     if source.version != destination.version:
@@ -35,12 +37,18 @@ def explain(
             raise ValueError("use icmp para IPv4 e icmpv6 para IPv6")
     if iif is not None:
         iif = validate_iif(iif)
+    if oif is not None:
+        if scope == "input":
+            raise ValueError("--oif só se aplica a tráfego encaminhado")
+        oif = validate_iif(oif)
+    if scope != "input" and "lo" in (iif, oif):
+        raise ValueError("lo não é uma porta de encaminhamento")
     if mac is not None:
         mac = validate_mac(mac)
         if iif == "lo":
             raise ValueError("a interface lo não tem MAC de origem Ethernet")
 
-    lines = []
+    lines = [] if scope == "input" else [f"Cadeia — {' '.join(target)}"]
     for rule in rules:
         if not rule.enabled:
             continue
@@ -51,7 +59,7 @@ def explain(
                 reasons.append(f"{key} {address} fora de {network}")
         for key, actual, expected in (
             ("proto", proto, rule.proto), ("dport", dport, rule.dport),
-            ("iif", iif, rule.iif), ("mac", mac, rule.mac),
+            ("iif", iif, rule.iif), ("oif", oif, rule.oif), ("mac", mac, rule.mac),
         ):
             if expected is None:
                 continue

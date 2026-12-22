@@ -16,7 +16,7 @@ SYSTEMCTL = "/usr/bin/systemctl"
 PYTHON = "/usr/bin/python3"
 
 
-def _context() -> tuple[Path, str | None]:
+def _context(scope: str = "input") -> tuple[Path, str | None]:
     if sys.platform != "linux" or os.geteuid() != 0:
         raise ValueError("esta operação exige Linux e privilégios de administrador")
     netns = os.stat("/proc/self/ns/net").st_ino
@@ -30,10 +30,16 @@ def _context() -> tuple[Path, str | None]:
         if os.stat(namespace).st_ino != netns:
             raise ValueError("o caminho do namespace mudou")
         root = Path(f"/run/guardiao-{name}-{netns}")
-    root.mkdir(mode=0o700, exist_ok=True)
-    info = root.lstat()
-    if root.is_symlink() or not root.is_dir() or info.st_uid != 0 or info.st_mode & 0o077:
-        raise ValueError(f"diretório de estado inseguro ({root})")
+    recovery.target(scope)
+    # O caminho original continua válido para aprovações da v0.3 e da v0.4.
+    for directory in ([root] if scope == "input" else [root, root / scope]):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        if (directory.is_symlink() or not directory.is_dir()
+                or info.st_uid != 0 or info.st_mode & 0o077):
+            raise ValueError(f"diretório de estado inseguro ({directory})")
+    if scope != "input":
+        root = root / scope
     return root, namespace
 
 
@@ -41,13 +47,13 @@ def _unit(change: str) -> str:
     return f"guardiao-rollback-{change}"
 
 
-def _arm(folder: Path, timeout: int, namespace: str | None) -> None:
+def _arm(folder: Path, timeout: int, namespace: str | None, scope: str) -> None:
     properties = [f"--property=NetworkNamespacePath={namespace}"] if namespace else []
     recovery.run("/usr/bin/systemd-run", "--quiet", f"--unit={_unit(folder.name)}",
                  f"--on-active={timeout}s", "--timer-property=AccuracySec=100ms",
                  "--property=Restart=on-failure", "--property=RestartSec=2s",
                  "--property=StartLimitBurst=3", "--property=StartLimitIntervalSec=60s",
-                 *properties, PYTHON, "-I", "-S", str(folder / "recover.py"), "recover")
+                 *properties, PYTHON, "-I", "-S", str(folder / "recover.py"), "recover", scope)
     _check_timer(folder.name)
 
 
@@ -65,8 +71,9 @@ def _disarm(folder: Path) -> None:
         print(f"Aviso — não foi possível cancelar o temporizador ({exc})", file=sys.stderr)
 
 
-def _prepare(root: Path, state: dict, rules: list[Rule], peer: dict) -> tuple[Path, str]:
-    before, handle = recovery.inspect_table()
+def _prepare(root: Path, state: dict, rules: list[Rule], peer: dict,
+             scope: str = "input") -> tuple[Path, str]:
+    before, handle = recovery.inspect_table(scope)
     if before:
         approved = state["approved"]
         if not approved or before != (root / approved / "expected.nft").read_text():
@@ -74,16 +81,17 @@ def _prepare(root: Path, state: dict, rules: list[Rule], peer: dict) -> tuple[Pa
     change = uuid.uuid4().hex
     folder = root / change
     folder.mkdir(mode=0o700)
-    candidate = nft.render(rules, transaction=change)
-    proposal = recovery.replace_table(handle, candidate)
-    counters = recovery.run(recovery.NFT, "-j", "list", "table", *recovery.TABLE) if before else "null\n"
+    candidate = nft.render(rules, transaction=change, scope=scope)
+    proposal = recovery.replace_table(handle, candidate, scope)
+    table = recovery.target(scope)[:2]
+    counters = recovery.run(recovery.NFT, "-j", "list", "table", *table) if before else "null\n"
     recovery.write(folder / "before.nft", before)
     recovery.write(folder / "counters.json", counters)
     recovery.write(folder / "candidate.nft", candidate)
-    recovery.write(folder / "restore.nft", recovery.DELETE + before)
+    recovery.write(folder / "restore.nft", recovery.delete_table(scope) + before)
     recovery.write(folder / "recover.py", Path(recovery.__file__).read_text(encoding="utf-8"))
     recovery.save(folder / "meta.json", {
-        "peer": peer, "had_table": bool(before), "previous_handle": handle,
+        "scope": scope, "peer": peer, "had_table": bool(before), "previous_handle": handle,
         "netns": os.stat("/proc/self/ns/net").st_ino,
         "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
     })
@@ -98,25 +106,27 @@ def _prepare(root: Path, state: dict, rules: list[Rule], peer: dict) -> tuple[Pa
 
 
 def apply(rules: list[Rule], *, admin_ip: str, ssh_port: int, iif: str,
-          timeout: int, console_ready: bool) -> str:
+          timeout: int, console_ready: bool, scope: str = "input") -> str:
     if not console_ready:
         raise ValueError("confirme o acesso a um console alternativo com --console-ready")
     if not 10 <= timeout <= 900:
         raise ValueError("use --timeout entre 10 e 900 segundos")
-    root, namespace = _context()
+    root, namespace = _context(scope)
     with recovery.locked(root) as state:
         if state["pending"]:
             raise ValueError(f"já há uma alteração pendente ({state['pending']})")
         connection, _ = verified_session()
-        peer = preflight(rules, admin_ip=admin_ip, ssh_port=ssh_port, iif=iif, connection=connection)
-        folder, proposal = _prepare(root, state, rules, peer)
+        # SSH termina no próprio host. As cadeias forward não decidem sua entrada.
+        local_rules = rules if scope == "input" else []
+        peer = preflight(local_rules, admin_ip=admin_ip, ssh_port=ssh_port, iif=iif, connection=connection)
+        folder, proposal = _prepare(root, state, rules, peer, scope)
         change = folder.name
         meta = recovery.read_json(folder / "meta.json")
         meta["deadline"] = time.monotonic() + timeout
         recovery.save(folder / "meta.json", meta)
-        _arm(folder, timeout, namespace)
+        _arm(folder, timeout, namespace, scope)
         try:
-            if recovery.inspect_table() != ((folder / "before.nft").read_text(), meta["previous_handle"]):
+            if recovery.inspect_table(scope) != ((folder / "before.nft").read_text(), meta["previous_handle"]):
                 raise ValueError("a tabela mudou durante a preparação")
             if time.monotonic() >= meta["deadline"]:
                 raise ValueError("prazo esgotado antes da aplicação")
@@ -128,7 +138,7 @@ def apply(rules: list[Rule], *, admin_ip: str, ssh_port: int, iif: str,
         recovery.save(root / "state.json", pending)
         try:
             recovery.batch(proposal)
-            if recovery.snapshot() != (folder / "expected.nft").read_text():
+            if recovery.snapshot(scope) != (folder / "expected.nft").read_text():
                 raise ValueError("o kernel não reproduziu a política proposta")
             _check_timer(change)
             if time.monotonic() >= meta["deadline"]:
@@ -137,14 +147,16 @@ def apply(rules: list[Rule], *, admin_ip: str, ssh_port: int, iif: str,
             recovery.save(folder / "meta.json", meta)
             recovery.audit(folder, "applied")
         except (ValueError, OSError, KeyboardInterrupt) as exc:
-            recovery.restore(root, pending, change, f"falha na aplicação — {exc}")
+            recovery.restore(root, pending, change, f"falha na aplicação — {exc}", scope)
             _disarm(folder)
             raise
         return change
 
 
-def _confirm(folder: Path, state: dict) -> None:
+def _confirm(folder: Path, state: dict, scope: str) -> None:
     meta = recovery.read_json(folder / "meta.json")
+    if meta.get("scope", "input") != scope:
+        raise ValueError("escopo da transação divergente")
     peer = meta["peer"]
     if ("loaded_ticks" not in meta
             or meta["boot"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip()):
@@ -156,7 +168,7 @@ def _confirm(folder: Path, state: dict) -> None:
         raise ValueError("a origem e o destino devem coincidir com a sessão inicial")
     if started <= meta["loaded_ticks"] or new["sport"] == peer["sport"]:
         raise ValueError("abra uma nova conexão SSH sem multiplexação após a carga")
-    if recovery.snapshot() != (folder / "expected.nft").read_text():
+    if recovery.snapshot(scope) != (folder / "expected.nft").read_text():
         raise ValueError("a tabela ativa diverge da proposta")
     _check_timer(folder.name)
     if time.monotonic() >= meta["deadline"]:
@@ -166,26 +178,26 @@ def _confirm(folder: Path, state: dict) -> None:
     recovery.audit(folder, "confirmed")
 
 
-def finish(change: str, *, confirm: bool) -> None:
+def finish(change: str, *, confirm: bool, scope: str = "input") -> None:
     if not re.fullmatch("[0-9a-f]{32}", change):
         raise ValueError("identificador de transação inválido")
-    root, _ = _context()
+    root, _ = _context(scope)
     with recovery.locked(root) as state:
         if state["pending"] != change:
             raise ValueError("identificador não corresponde à mudança pendente")
         folder = root / change
         if confirm:
-            _confirm(folder, state)
+            _confirm(folder, state, scope)
         else:
-            recovery.restore(root, state, change, "reversão manual")
+            recovery.restore(root, state, change, "reversão manual", scope)
         _disarm(folder)
 
 
-def status() -> str:
-    root, _ = _context()
+def status(scope: str = "input") -> str:
+    root, _ = _context(scope)
     with recovery.locked(root) as state:
         approved = state["approved"]
-        lines = [f"Diretório — {root}", f"Aprovada — {approved or 'nenhuma'}"]
+        lines = [f"Escopo — {scope}", f"Diretório — {root}", f"Aprovada — {approved or 'nenhuma'}"]
         if approved:
             lines.append(f"Plano aprovado — {root / approved / 'candidate.nft'}")
         change = state["pending"]
